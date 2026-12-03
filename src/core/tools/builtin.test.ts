@@ -236,6 +236,25 @@ describe('Bash permission detail', () => {
     assert.match(detail, /1 more characters not shown/)
     assert.ok(detail.length > 8_000)
   })
+
+  it('escapes bidi controls in the summary and detail', () => {
+    const bash = tool('Bash')
+    const command = 'cp \u202Esecret.txt public.txt'
+
+    assert.equal(bash.summarize({ command }), '$ cp \\u202Esecret.txt public.txt')
+    assert.equal(bash.permissionDetail?.({ command }), 'cp \\u202Esecret.txt public.txt')
+    assert.doesNotMatch(bash.permissionDetail?.({ command }) ?? '', /[\u202A-\u202E\u2066-\u2069]/u)
+  })
+
+  it('marks the tail by raw length after escaping the shown prefix', () => {
+    const bash = tool('Bash')
+    const command = `${'\u202E'.repeat(8_000)}x`
+    const detail = bash.permissionDetail?.({ command }) ?? ''
+
+    assert.match(detail, /\\u202E/)
+    assert.match(detail, /1 more characters not shown/)
+    assert.doesNotMatch(detail.slice(0, -40), /[\u202A-\u202E\u2066-\u2069]/u)
+  })
 })
 
 describe('file tools still work inside the project', () => {

@@ -13,7 +13,7 @@ export default defineConfig({
   forbidOnly: true,
   reporter: 'list',
   use: {
-    baseURL: 'http://127.0.0.1:5183',
+    baseURL: 'http://localhost:5183',
     // Uses the installed Google Chrome instead of downloading a browser.
     channel: 'chrome',
     viewport: { width: 1280, height: 2400 },
@@ -22,7 +22,7 @@ export default defineConfig({
   },
   webServer: {
     command: 'pnpm exec electron-vite dev --rendererOnly',
-    url: 'http://127.0.0.1:5183',
+    url: 'http://localhost:5183',
     reuseExistingServer: true,
     timeout: 60_000,
   },

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { Block } from '../lib/transcript'
 import { segments } from '@core/markdown'
+import { escapeBidiControls } from '@core/display'
 import { cn } from '../lib/cn'
 import { useApp } from '../state/store'
 import { Alert, Check, ChevronDown, ChevronRight, File, Terminal } from './icons'
@@ -133,7 +134,7 @@ function ToolCard({
         <Terminal size={14} className="shrink-0 text-ink-faint" />
         <span className="font-mono text-[12px] font-medium text-ink">{name}</span>
         <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink-muted">
-          {summary}
+          {escapeBidiControls(summary)}
         </span>
         <span className="shrink-0 text-[11px] tabular-nums">
           <Elapsed ms={elapsedMs} />
@@ -263,7 +264,7 @@ function PermissionCard({
           'my-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-control border border-line bg-panel px-2.5 py-2 text-ink',
         )}
       >
-        {detail ?? command}
+        {escapeBidiControls(detail ?? command)}
       </pre>
       {tool === 'Bash' && (
         <p className="mb-2 text-[11.5px] leading-relaxed text-ink-muted">

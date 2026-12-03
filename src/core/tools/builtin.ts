@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { escapeBidiControls } from '../display.ts'
 import {
   messageOf,
   pathError,
@@ -195,12 +196,14 @@ const bash: Tool = {
   description: 'Run a shell command in the project root. Returns combined stdout and stderr.',
   risk: 'high',
   summarize(input) {
-    return `$ ${String(input['command'] ?? '').slice(0, 160)}`
+    const command = String(input['command'] ?? '')
+    return `$ ${escapeBidiControls(command.slice(0, 160))}`
   },
   permissionDetail(input) {
     const command = String(input['command'] ?? '')
-    if (command.length <= MAX_PERMISSION_DETAIL) return command
-    return `${command.slice(0, MAX_PERMISSION_DETAIL)}\n… ${command.length - MAX_PERMISSION_DETAIL} more characters not shown …`
+    const shown = escapeBidiControls(command.slice(0, MAX_PERMISSION_DETAIL))
+    if (command.length <= MAX_PERMISSION_DETAIL) return shown
+    return `${shown}\n… ${command.length - MAX_PERMISSION_DETAIL} more characters not shown …`
   },
   parameters: {
     type: 'object',

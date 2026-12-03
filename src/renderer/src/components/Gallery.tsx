@@ -92,6 +92,18 @@ const cases: Array<{ label: string; note?: string; block: Block }> = [
     },
   },
   {
+    label: 'Permission / bidi attempt',
+    note: 'The control is escaped, not reordered.',
+    block: {
+      type: 'permission',
+      id: 'g5b',
+      tool: 'Bash',
+      command: '$ cp \u202Esecret.txt public.txt',
+      detail: 'cp \u202Esecret.txt public.txt',
+      risk: 'high',
+    },
+  },
+  {
     label: 'Error',
     block: {
       type: 'error',

@@ -197,6 +197,35 @@ describe('runAgent', () => {
     }
   })
 
+  it('escapes bidi controls before the command reaches the approval card', async () => {
+    const cwd = await fixture({})
+    const command = 'cp \u202Esecret.txt public.txt'
+
+    const provider = scripted([
+      [{ type: 'tool_call', id: 'c1', name: 'Bash', input: { command } }],
+      [{ type: 'text', text: 'Stopped.' }],
+    ])
+
+    const events = await collect(
+      runAgent({
+        ...base,
+        cwd,
+        provider,
+        mode: 'default',
+        ask: async () => 'deny',
+      }),
+    )
+
+    const request = events.find((event) => event.type === 'permission_request')
+    assert.ok(request, 'the command needs approval')
+    if (request?.type === 'permission_request') {
+      assert.equal(request.detail, 'cp \\u202Esecret.txt public.txt')
+      assert.equal(request.summary, '$ cp \\u202Esecret.txt public.txt')
+      assert.doesNotMatch(request.detail ?? '', /[\u202A-\u202E\u2066-\u2069]/u)
+      assert.doesNotMatch(request.summary, /[\u202A-\u202E\u2066-\u2069]/u)
+    }
+  })
+
   it('refuses an out-of-scope write before asking for permission', async () => {
     const cwd = await fixture({ 'README.md': '# fixture\n' })
     const name = `${path.basename(cwd)}-escape.txt`

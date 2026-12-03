@@ -20,3 +20,13 @@ for (const theme of themes) {
     })
   })
 }
+
+test('permission card escapes bidi controls instead of reordering them', async ({ page }) => {
+  await page.goto('/?view=gallery&theme=light')
+
+  const card = page.locator('section', { hasText: 'Permission / bidi attempt' })
+  const detail = card.locator('pre')
+
+  await expect(detail).toContainText('\\u202E')
+  await expect(detail).not.toContainText('\u202E')
+})

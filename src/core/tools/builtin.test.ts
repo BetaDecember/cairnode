@@ -133,6 +133,22 @@ describe('Write and Edit containment', () => {
     }
   })
 
+  it('refuses to write to a FIFO without blocking', async () => {
+    const { base, project } = await workspace()
+    try {
+      execFileSync('mkfifo', [path.join(project, 'pipe')])
+      const started = Date.now()
+
+      await assert.rejects(
+        () => write.execute({ path: 'pipe', content: 'PWNED\n' }, { cwd: project }),
+        /FIFO|non-regular file/,
+      )
+      assert.ok(Date.now() - started < 3_000, 'the write did not block on the FIFO')
+    } finally {
+      await cleanup(base)
+    }
+  })
+
   it('refuses a missing child under a symlinked parent', async () => {
     const { base, project, outside } = await workspace()
     try {
@@ -181,6 +197,35 @@ describe('Glob and Grep containment', () => {
 
       const invalid = await glob.validate?.({ pattern: '../outside/**' }, { cwd: project })
       assert.match(String(invalid), /cannot contain/)
+    } finally {
+      await cleanup(base)
+    }
+  })
+
+  it('rejects brace alternatives that walk to a parent', async () => {
+    const { base, project } = await workspace()
+    try {
+      for (const pattern of ['{..,src}/**', '{src,../outside}/**', 'src/{..,a}/**']) {
+        const invalid = await glob.validate?.({ pattern }, { cwd: project })
+        assert.match(String(invalid), /cannot contain/)
+      }
+    } finally {
+      await cleanup(base)
+    }
+  })
+
+  it('rejects overly complex and backslash glob patterns', async () => {
+    const { base, project } = await workspace()
+    try {
+      const complex = `${'{a,b}/'.repeat(7)}**`
+      const tooComplex = await glob.validate?.({ pattern: complex }, { cwd: project })
+      assert.match(String(tooComplex), /too many brace groups/)
+
+      const backslash = await glob.validate?.(
+        { pattern: '..\\outside/**' },
+        { cwd: project },
+      )
+      assert.match(String(backslash), /must use/)
     } finally {
       await cleanup(base)
     }

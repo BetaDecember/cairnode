@@ -19,13 +19,32 @@ export function isWithin(root: string, target: string): boolean {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
-/** Reject glob patterns that name an absolute path or walk to a parent. */
+const MAX_GLOB_PATTERN_LENGTH = 512
+const MAX_GLOB_BRACE_GROUPS = 6
+
+/**
+ * Reject glob patterns that name an absolute path, walk to a parent, or make
+ * the matcher do exponential work. Node expands brace alternatives before it
+ * walks the tree, so a short `{a,b}` chain can still block the main process.
+ */
 export function globPatternError(pattern: string): string | null {
+  if (pattern.length > MAX_GLOB_PATTERN_LENGTH) {
+    return `Glob pattern is too long: ${pattern.length} characters (max ${MAX_GLOB_PATTERN_LENGTH}).`
+  }
   if (isAbsolute(pattern)) {
     return `Glob patterns must be project-relative: ${pattern}`
   }
+  if (pattern.includes('\\')) {
+    return `Glob patterns must use "/" separators: ${pattern}`
+  }
   if (pattern.split('/').includes('..')) {
     return `Glob patterns cannot contain "..": ${pattern}`
+  }
+  if (/(?:^|[/,{])(?:\.\.)(?:$|[/,}])/.test(pattern)) {
+    return `Glob patterns cannot contain "..": ${pattern}`
+  }
+  if ((pattern.match(/\{/g) ?? []).length > MAX_GLOB_BRACE_GROUPS) {
+    return `Glob pattern has too many brace groups (max ${MAX_GLOB_BRACE_GROUPS}).`
   }
   return null
 }

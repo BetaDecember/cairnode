@@ -2,9 +2,11 @@ import { app, safeStorage } from 'electron'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import {
+  keySaveError,
   keySurvivesUpdate,
   normalizeSettings,
   originOf,
+  SecretHistory,
   type OllamaSettings,
   type Settings,
   type SettingsPatch,
@@ -47,6 +49,8 @@ export class SettingsStore {
   private memoryKey = ''
   /** Origin the in-memory key was entered for. */
   private memoryOrigin = ''
+  /** Keys seen this process so diagnostics can still redact after a rotation. */
+  private readonly secretHistory = new SecretHistory()
 
   constructor(file = path.join(app.getPath('userData'), 'settings.json')) {
     this.file = file
@@ -70,6 +74,7 @@ export class SettingsStore {
   async internal(): Promise<InternalSettings> {
     const file = await this.load()
     const key = this.readKey(file)
+    this.secretHistory.add(key.value)
 
     return {
       ollama: { ...file.ollama },
@@ -84,9 +89,15 @@ export class SettingsStore {
     }
   }
 
+  /** Secrets seen this process, for redacting retained diagnostic details. */
+  recentSecrets(): string[] {
+    return this.secretHistory.list()
+  }
+
   async update(patch: SettingsPatch): Promise<Settings> {
     const current = await this.load()
     const { apiKey, ...openaiPatch } = patch.openai ?? {}
+    this.secretHistory.add(this.readKey(current).value)
 
     // Re-normalize the merged result so a patch cannot write a bad URL or a
     // context window outside the supported range, even if a caller bypasses
@@ -96,19 +107,24 @@ export class SettingsStore {
       openai: { ...current.openai, ...openaiPatch },
     })
     const nextOrigin = originOf(merged.openai.baseUrl)
-
-    const next: FileSettings = {
-      ollama: merged.ollama,
-      openai: { ...merged.openai },
-    }
-
     const hasKey = Boolean(current.openai.apiKey) || Boolean(this.memoryKey)
+
     const currentOrigin =
       current.openai.apiKeyOrigin ?? (this.memoryKey ? this.memoryOrigin || null : null)
     const keepExisting = keySurvivesUpdate(
       { hasKey, origin: currentOrigin, baseUrl: current.openai.baseUrl },
       merged.openai.baseUrl,
     )
+
+    // The dialog checks this before calling save, but main must not trust the
+    // renderer to enforce the transport invariant.
+    const keyError = keySaveError(keepExisting, merged.openai.baseUrl, apiKey)
+    if (keyError) throw new Error(keyError)
+
+    const next: FileSettings = {
+      ollama: merged.ollama,
+      openai: { ...merged.openai },
+    }
 
     if (apiKey === null) {
       this.clearMemoryKey()

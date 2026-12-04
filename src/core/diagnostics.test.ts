@@ -61,6 +61,16 @@ describe('redactText', () => {
     )
   })
 
+  it('redacts quoted JSON fields and quoted authorization values', () => {
+    const text =
+      '{"api_key": "abcdef123456", "Authorization": "Bearer abcdef123456"}'
+    const redacted = redactText(text, HOME)
+
+    assert.doesNotMatch(redacted, /abcdef123456/)
+    assert.match(redacted, /"api_key": \[redacted\]/)
+    assert.match(redacted, /"Authorization": \[redacted\]/)
+  })
+
   it('redacts an exact secret even without a known prefix', () => {
     assert.equal(
       redactText('upstream rejected custom-Key-123456', HOME, ['custom-Key-123456']),
@@ -80,6 +90,12 @@ describe('redactPath', () => {
 
   it('handles the home directory itself', () => {
     assert.equal(redactPath(HOME, HOME), '~')
+  })
+
+  it('matches home case-insensitively and across the macOS /private alias', () => {
+    assert.equal(redactPath('/Users/Dev/Desktop/Project', HOME), '~/Desktop/Project')
+    assert.equal(redactPath('/private/Users/dev/Desktop/Project', HOME), '~/Desktop/Project')
+    assert.equal(redactPath('/private/Users/dev', HOME), '~')
   })
 })
 
@@ -202,5 +218,30 @@ describe('buildDiagnosticsReport', () => {
     })
 
     assert.equal(report.events[0]?.detail, 'upstream rejected [redacted]')
+  })
+
+  it('redacts secrets pasted into model ids', () => {
+    const report = buildDiagnosticsReport({
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      app: { version: '0.1.0', isDev: false, electron: '45', node: '24', chrome: '140' },
+      machine: {
+        platform: 'darwin',
+        arch: 'arm64',
+        osType: 'Darwin',
+        osRelease: '25.0.0',
+        osVersion: 'macOS 26',
+      },
+      home: HOME,
+      userData: `${HOME}/Library/Application Support/Cairnode`,
+      settings: {
+        ...settings,
+        openai: { ...settings.openai, models: ['model-a', 'sk-live_1234567890'] },
+      },
+      encryptionAvailable: true,
+      sessions: [],
+      events: [],
+    })
+
+    assert.deepEqual(report.settings.openai.models, ['model-a', 'sk-[redacted]'])
   })
 })

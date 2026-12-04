@@ -59,9 +59,9 @@ const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi
 const API_KEY_PATTERN = /\bsk-[A-Za-z0-9_-]{8,}/g
 const NIM_KEY_PATTERN = /\bnv(?:api|cf)-[A-Za-z0-9_-]{8,}/g
 const AUTH_HEADER_PATTERN =
-  /\b(?:Authorization|Proxy-Authorization)\s*:\s*(?:[A-Za-z][A-Za-z0-9_-]*\s+)?[^\s"',;]+/gi
+  /(["']?)\b(Authorization|Proxy-Authorization)\b\1\s*:\s*(["']?)(?:[A-Za-z][A-Za-z0-9_-]*\s+)?[^\s"',;]+\3/gi
 const API_KEY_FIELD_PATTERN =
-  /\b(?:api[_-]?key|x-api-key)\s*[:=]\s*["']?[A-Za-z0-9._~+/=-]{6,}["']?/gi
+  /(["']?)\b(api[_-]?key|x-api-key)\b\1(\s*[:=]\s*)(["']?)[A-Za-z0-9._~+/=-]{6,}\4/gi
 
 /** Keep the origin and path; drop credentials, query strings, and fragments. */
 function safeUrl(value: string): string {
@@ -101,32 +101,43 @@ export function redactText(text: string, home: string, secrets: string[] = []): 
     const url = trailing ? match.slice(0, -trailing.length) : match
     return `${safeUrl(url)}${trailing}`
   })
-  next = next.replace(AUTH_HEADER_PATTERN, (match) => {
-    const name = /^[^:]+/.exec(match)?.[0]?.trim() ?? 'Authorization'
-    return `${name}: [redacted]`
-  })
+  next = next.replace(
+    AUTH_HEADER_PATTERN,
+    (_match, quote: string, name: string) => `${quote}${name}${quote}: [redacted]`,
+  )
   next = next.replace(BEARER_PATTERN, 'Bearer [redacted]')
-  next = next.replace(API_KEY_FIELD_PATTERN, (match) => {
-    const name = /^[^:=]+/.exec(match)?.[0]?.trim() ?? 'api_key'
-    return `${name}=[redacted]`
-  })
+  next = next.replace(
+    API_KEY_FIELD_PATTERN,
+    (_match, quote: string, name: string, separator: string) =>
+      `${quote}${name}${quote}${separator}[redacted]`,
+  )
   next = next.replace(API_KEY_PATTERN, 'sk-[redacted]')
   next = next.replace(NIM_KEY_PATTERN, 'nv-[redacted]')
   return next
 }
 
+/** macOS exposes some roots through a `/private` alias; compare without it. */
+function withoutPrivate(value: string): string {
+  return value.startsWith('/private/') ? value.slice('/private'.length) : value
+}
+
 /**
  * Show where a project sits without shipping the whole path. Paths under home
  * keep their relative structure; external paths keep two trailing segments.
+ * Comparison is case-insensitive and ignores macOS `/private` aliasing so a
+ * legacy session cannot leak the username through a differently cased path.
  */
 export function redactPath(value: string, home: string): string {
   const clean = value.replace(/\/+$/, '')
   if (!clean) return value
 
   const normalizedHome = home.replace(/\/+$/, '')
-  if (normalizedHome && clean === normalizedHome) return '~'
-  if (normalizedHome && clean.startsWith(`${normalizedHome}/`)) {
-    return `~${clean.slice(normalizedHome.length)}`
+  const comparableHome = withoutPrivate(normalizedHome).toLowerCase()
+  const comparableClean = withoutPrivate(clean).toLowerCase()
+
+  if (comparableHome && comparableClean === comparableHome) return '~'
+  if (comparableHome && comparableClean.startsWith(`${comparableHome}/`)) {
+    return `~${withoutPrivate(clean).slice(withoutPrivate(normalizedHome).length)}`
   }
 
   if (clean.startsWith('/') || /^[A-Za-z]:[\\/]/.test(clean)) {
@@ -227,7 +238,9 @@ export function buildDiagnosticsReport(input: DiagnosticsInput): DiagnosticsRepo
       openai: {
         enabled: input.settings.openai.enabled,
         baseUrl: redactUrl(input.settings.openai.baseUrl),
-        models: [...input.settings.openai.models],
+        models: input.settings.openai.models.map((model) =>
+          redactText(model, input.home, input.secrets ?? []),
+        ),
         numCtx: input.settings.openai.numCtx,
         apiKeySet: input.settings.openai.apiKeySet,
       },

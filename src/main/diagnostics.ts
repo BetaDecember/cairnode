@@ -70,7 +70,7 @@ export async function writeDiagnosticsReport(options: {
     userData: app.getPath('userData'),
     settings: await options.settings.read(),
     encryptionAvailable: safeStorage.isEncryptionAvailable(),
-    secrets: internal.openai.apiKey ? [internal.openai.apiKey] : [],
+    secrets: [...options.settings.recentSecrets(), internal.openai.apiKey].filter(Boolean),
     sessions,
     events: options.events,
   })

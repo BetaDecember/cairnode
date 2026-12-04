@@ -8,12 +8,14 @@ import {
   effectiveNumCtx,
   isLoopbackHost,
   keyEndpointError,
+  keySaveError,
   keySurvivesUpdate,
   normalizeBaseUrl,
   normalizeModels,
   normalizeNumCtx,
   normalizeSettings,
   originOf,
+  SecretHistory,
 } from './settings.ts'
 
 describe('settings', () => {
@@ -52,6 +54,14 @@ describe('settings', () => {
     assert.equal(normalizeBaseUrl('file:///etc/passwd'), null)
     assert.equal(normalizeBaseUrl('not a url'), null)
     assert.equal(normalizeBaseUrl(' http://localhost:1234/v1/// '), 'http://localhost:1234/v1')
+  })
+
+  it('canonicalizes the base URL and drops secret-bearing components', () => {
+    assert.equal(
+      normalizeBaseUrl('https://user:pw@api.example.com:443/v1/?token=x#frag'),
+      'https://api.example.com/v1',
+    )
+    assert.equal(normalizeBaseUrl('http://[::1]:11434/'), 'http://[::1]:11434')
   })
 
   it('clamps the context window to the supported range', () => {
@@ -109,6 +119,34 @@ describe('key origin binding', () => {
     assert.equal(keyEndpointError('https://api.example.com/v1'), null)
     assert.equal(keyEndpointError('http://127.0.0.1:1234/v1'), null)
     assert.equal(keyEndpointError('http://localhost:1234/v1'), null)
+  })
+
+  it('validates a key at save time and still allows clearing it', () => {
+    assert.match(
+      String(keySaveError(false, 'http://api.example.com/v1', 'secret-key')),
+      /plain HTTP/,
+    )
+    assert.equal(keySaveError(false, 'https://api.example.com/v1', 'secret-key'), null)
+    // No supplied key and nothing survives: the endpoint change drops it.
+    assert.equal(keySaveError(false, 'http://api.example.com/v1', undefined), null)
+    // A surviving key must not be sent over plain HTTP.
+    assert.match(
+      String(keySaveError(true, 'http://api.example.com/v1', undefined)),
+      /plain HTTP/,
+    )
+    assert.equal(keySaveError(true, 'https://api.example.com/v1', undefined), null)
+    assert.equal(keySaveError(true, 'http://api.example.com/v1', null), null)
+  })
+
+  it('keeps a bounded, deduplicated history of recent secrets', () => {
+    const history = new SecretHistory()
+    for (let index = 0; index < 12; index++) history.add(`secret-${index}-abcdef`)
+    history.add('short')
+    history.add('secret-11-abcdef')
+
+    assert.equal(history.list().length, 8)
+    assert.equal(history.list().at(-1), 'secret-11-abcdef')
+    assert.equal(new Set(history.list()).size, 8)
   })
 
   it('keeps a key only when the endpoint origin is unchanged', () => {

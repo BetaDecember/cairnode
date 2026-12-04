@@ -115,6 +115,12 @@ export function registerIpc(): AgentHost {
   const approvedRoots = new Set<string>()
   let lastCwd: string | null = null
 
+  function requireApprovedRoot(record: { meta: { cwd: string } }): void {
+    if (!approvedRoots.has(record.meta.cwd)) {
+      throw new Error('Open the session before reading its project instructions.')
+    }
+  }
+
   ipcMain.handle('app:info', () => ({
     version: app.getVersion(),
     platform: process.platform,
@@ -182,6 +188,7 @@ export function registerIpc(): AgentHost {
     const { id } = SessionIdInput.parse(raw)
     const record = await store.load(id)
     if (!record) throw new Error('No such session.')
+    requireApprovedRoot(record)
     return (await readMemory(record.meta.cwd, trust)).status
   })
 
@@ -189,6 +196,7 @@ export function registerIpc(): AgentHost {
     const input = MemoryTrustInput.parse(raw)
     const record = await store.load(input.sessionId)
     if (!record) throw new Error('No such session.')
+    requireApprovedRoot(record)
 
     // The renderer supplies the fingerprint it displayed. Re-read first: if
     // the file changed between display and click, ask the user to look again

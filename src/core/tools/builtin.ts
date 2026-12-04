@@ -18,6 +18,8 @@ import type { Tool, ToolResult } from './types.ts'
 const MAX_GREP_FILES = 2_000
 const MAX_GREP_FILE_BYTES = 400_000
 const MAX_GREP_RESULTS = 200
+/** Bound the walk even when many entries fail the real-path check. */
+const MAX_GLOB_VISITS = 20_000
 /** Long enough for any real command; the tail is marked when this is exceeded. */
 const MAX_PERMISSION_DETAIL = 8_000
 
@@ -319,10 +321,12 @@ const glob: Tool = {
 
     const root = await fs.realpath(context.cwd)
     const matches: Array<{ entry: string; path: string }> = []
+    let scanned = 0
     for await (const entry of fs.glob(pattern, {
       cwd: context.cwd,
       exclude: ['**/node_modules/**', '**/.git/**', '**/out/**', '**/dist/**'],
     })) {
+      if (scanned++ >= MAX_GLOB_VISITS) break
       // A symlink inside the project can still point outside it. Resolve every
       // match and drop the ones whose real target escapes the root.
       try {

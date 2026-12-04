@@ -4,10 +4,14 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import type { Plugin } from 'vite'
 
+/** Fixed so the Playwright web server can wait on a known URL. */
+const DEV_PORT = 5183
+
 /**
  * The dev server needs a WebSocket for HMR. The packaged renderer never talks
  * to the network directly, so the strict policy stays in `index.html` and the
- * dev-only source is injected here.
+ * dev-only source is injected here. Name the one port instead of allowing
+ * every local WebSocket.
  */
 function devCsp(): Plugin {
   return {
@@ -16,7 +20,7 @@ function devCsp(): Plugin {
     transformIndexHtml(html) {
       return html.replace(
         "connect-src 'self'",
-        "connect-src 'self' ws://localhost:* ws://127.0.0.1:*",
+        `connect-src 'self' ws://localhost:${DEV_PORT} ws://127.0.0.1:${DEV_PORT}`,
       )
     },
   }
@@ -43,8 +47,7 @@ export default defineConfig({
     },
   },
   renderer: {
-    // Fixed so the Playwright web server can wait on a known URL.
-    server: { port: 5183, strictPort: true },
+    server: { port: DEV_PORT, strictPort: true },
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src'),

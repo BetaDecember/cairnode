@@ -19,6 +19,7 @@ export type GrepOutcome = { ok: true; matches: GrepMatch[] } | { ok: false; mess
 const GREP_WORKER_SOURCE = `
 const { parentPort, workerData } = require('node:worker_threads')
 const fs = require('node:fs/promises')
+const { constants } = require('node:fs')
 const path = require('node:path')
 
 const { pattern, flags, files, root, maxResults, maxFileBytes } = workerData
@@ -37,9 +38,19 @@ async function run() {
   for (const file of files) {
     if (results.length >= maxResults) break
     try {
-      const stat = await fs.lstat(file)
-      if (!stat.isFile() || stat.size > maxFileBytes) continue
-      const content = await fs.readFile(file, 'utf8')
+      const handle = await fs.open(file, constants.O_RDONLY | constants.O_NONBLOCK)
+      let content = ''
+      try {
+        const stat = await handle.stat()
+        if (!stat.isFile() || stat.size > maxFileBytes) continue
+        // Read at most the size observed after opening. The main process
+        // checked earlier, but a file can grow before the worker runs.
+        const buffer = Buffer.alloc(Math.min(stat.size, maxFileBytes))
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+        content = buffer.subarray(0, bytesRead).toString('utf8')
+      } finally {
+        await handle.close()
+      }
       if (content.includes('\\0')) continue
       const lines = content.split('\\n')
       for (let i = 0; i < lines.length; i++) {

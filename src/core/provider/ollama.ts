@@ -38,12 +38,17 @@ interface RawTagsResponse {
   models?: Array<{ name?: string; model?: string; details?: { parameter_size?: string } }>
 }
 
+/** A single JSONL line should never approach this; bounded to avoid growth. */
+const MAX_STREAM_LINE_CHARS = 1_000_000
+
 export class OllamaProvider implements Provider {
   readonly id = 'ollama'
   private readonly baseUrl: string
+  private readonly fetchImpl: typeof fetch
 
-  constructor(baseUrl = 'http://127.0.0.1:11434') {
+  constructor(baseUrl = 'http://127.0.0.1:11434', fetchImpl: typeof fetch = fetch) {
     this.baseUrl = baseUrl.replace(/\/+$/, '')
+    this.fetchImpl = fetchImpl
   }
 
   async listModels(): Promise<ModelRef[]> {
@@ -130,49 +135,103 @@ export class OllamaProvider implements Provider {
     const decoder = new TextDecoder()
     let buffer = ''
 
+    const handleLine = (line: string): { done: boolean; events: ProviderEvent[] } => {
+      const events: ProviderEvent[] = []
+      const trimmed = line.trim()
+      if (!trimmed) return { done: false, events }
+
+      let chunk: RawChunk
+      try {
+        chunk = JSON.parse(trimmed) as RawChunk
+      } catch {
+        throw new ProviderError('unknown', `Malformed stream chunk: ${trimmed.slice(0, 200)}`)
+      }
+      if (typeof chunk !== 'object' || chunk === null || Array.isArray(chunk)) {
+        throw new ProviderError('unknown', `Malformed stream chunk: ${trimmed.slice(0, 200)}`)
+      }
+
+      const rawError = (chunk as { error?: unknown }).error
+      if (rawError) {
+        const detail =
+          typeof rawError === 'string'
+            ? rawError
+            : rawError instanceof Error
+              ? rawError.message
+              : JSON.stringify(rawError).slice(0, 200)
+        throw new ProviderError('unknown', detail || 'The provider reported an error mid-stream.')
+      }
+
+      const message = chunk.message
+      if (message?.thinking) events.push({ type: 'thinking', text: message.thinking })
+      if (message?.content) events.push({ type: 'text', text: message.content })
+
+      const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : []
+      for (const call of toolCalls) {
+        if (typeof call !== 'object' || call === null) continue
+        events.push({
+          type: 'tool_call',
+          id: call.id ?? crypto.randomUUID(),
+          name: call.function?.name ?? '',
+          input: normalizeArguments(call.function?.arguments),
+        })
+      }
+
+      if (chunk.done === true) {
+        events.push({
+          type: 'usage',
+          promptTokens: chunk.prompt_eval_count ?? 0,
+          outputTokens: chunk.eval_count ?? 0,
+          cachedTokens: chunk.prompt_eval_cached_count ?? 0,
+        })
+        events.push({
+          type: 'done',
+          reason: chunk.done_reason === 'length' ? 'length' : 'stop',
+        })
+        return { done: true, events }
+      }
+      return { done: false, events }
+    }
+
     try {
-      while (true) {
+      let finished = false
+      while (!finished) {
         const { done, value } = await reader.read()
         if (done) break
         buffer += decoder.decode(value, { stream: true })
 
         let newline = buffer.indexOf('\n')
         while (newline !== -1) {
-          const line = buffer.slice(0, newline).trim()
+          const line = buffer.slice(0, newline)
           buffer = buffer.slice(newline + 1)
           newline = buffer.indexOf('\n')
-          if (!line) continue
 
-          const chunk = JSON.parse(line) as RawChunk
-          if (chunk.error) throw new ProviderError('unknown', chunk.error)
+          if (line.length > MAX_STREAM_LINE_CHARS) {
+            throw new ProviderError('unknown', 'Stream chunk exceeded the size limit.')
+          }
+          const result = handleLine(line)
+          for (const event of result.events) yield event
+          if (result.done) {
+            finished = true
+            buffer = ''
+            break
+          }
+        }
 
-          if (chunk.message?.thinking) {
-            yield { type: 'thinking', text: chunk.message.thinking }
-          }
-          if (chunk.message?.content) {
-            yield { type: 'text', text: chunk.message.content }
-          }
-          for (const call of chunk.message?.tool_calls ?? []) {
-            yield {
-              type: 'tool_call',
-              id: call.id ?? crypto.randomUUID(),
-              name: call.function?.name ?? '',
-              input: normalizeArguments(call.function?.arguments),
-            }
-          }
+        if (!finished && buffer.length > MAX_STREAM_LINE_CHARS) {
+          throw new ProviderError('unknown', 'Stream chunk exceeded the size limit.')
+        }
+      }
 
-          if (chunk.done) {
-            yield {
-              type: 'usage',
-              promptTokens: chunk.prompt_eval_count ?? 0,
-              outputTokens: chunk.eval_count ?? 0,
-              cachedTokens: chunk.prompt_eval_cached_count ?? 0,
-            }
-            yield {
-              type: 'done',
-              reason: chunk.done_reason === 'length' ? 'length' : 'stop',
-            }
+      // Ollama normally terminates each JSONL record with a newline, but a
+      // server or proxy can close on the last one. Process it like OpenAI does.
+      if (!finished) {
+        buffer += decoder.decode()
+        if (buffer.trim()) {
+          if (buffer.length > MAX_STREAM_LINE_CHARS) {
+            throw new ProviderError('unknown', 'Stream chunk exceeded the size limit.')
           }
+          const result = handleLine(buffer)
+          for (const event of result.events) yield event
         }
       }
     } finally {
@@ -183,7 +242,7 @@ export class OllamaProvider implements Provider {
   private async request(path: string, init: RequestInit = {}): Promise<Response> {
     let response: Response
     try {
-      response = await fetch(`${this.baseUrl}${path}`, {
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         ...init,
         headers: { 'content-type': 'application/json', ...(init.headers ?? {}) },
       })

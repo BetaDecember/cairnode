@@ -109,16 +109,30 @@ export async function writeFileNoFollow(
   try {
     handle = await fs.open(
       path,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
+      constants.O_WRONLY |
+        constants.O_CREAT |
+        constants.O_TRUNC |
+        constants.O_NOFOLLOW |
+        constants.O_NONBLOCK,
       0o666,
     )
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ELOOP') {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ELOOP') {
       throw new Error(`Refusing to write through a symbolic link: ${label}`)
+    }
+    if (code === 'ENXIO') {
+      throw new Error(`Refusing to write to a FIFO: ${label}`)
     }
     throw error
   }
   try {
+    // O_NONBLOCK keeps a FIFO from blocking the open; the descriptor check is
+    // what refuses a FIFO with a reader or an in-project device node.
+    const stat = await handle.stat()
+    if (!stat.isFile()) {
+      throw new Error(`Refusing to write to a non-regular file: ${label}`)
+    }
     await handle.writeFile(content, 'utf8')
   } finally {
     await handle.close()

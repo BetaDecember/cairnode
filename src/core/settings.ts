@@ -67,7 +67,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** `http(s)://host[:port][/path]`, with no trailing slash. */
+/**
+ * Canonical `http(s)://host[:port][/path]`, with no trailing slash.
+ *
+ * Credentials, query strings, and fragments are dropped: the adapters only
+ * need the origin and path, and a secret pasted into a URL must not reach a
+ * request log or the diagnostics bundle.
+ */
 export function normalizeBaseUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
@@ -76,7 +82,8 @@ export function normalizeBaseUrl(value: unknown): string | null {
   try {
     const url = new URL(trimmed)
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
-    return trimmed.replace(/\/+$/, '')
+    const pathname = url.pathname.replace(/\/+$/, '')
+    return `${url.origin}${pathname}`
   } catch {
     return null
   }
@@ -96,7 +103,11 @@ export function originOf(value: string): string | null {
   }
 }
 
-/** Loopback names and addresses are safe enough for plain HTTP on a laptop. */
+/**
+ * Loopback names and addresses are safe enough for plain HTTP on a laptop.
+ * RFC 6761 reserves `localhost` and every `*.localhost` name for loopback, so
+ * those names are allowed alongside the literal 127.0.0.0/8 range.
+ */
 export function isLoopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '')
   if (host === 'localhost' || host.endsWith('.localhost')) return true
@@ -126,6 +137,48 @@ export function keyEndpointError(baseUrl: string): string | null {
     return 'Refusing to send an API key over plain HTTP to a non-local host. Use HTTPS or a loopback address.'
   }
   return null
+}
+
+/**
+ * Validate a settings update that would store or keep a key.
+ *
+ * `null` explicitly clears the key, so it is always allowed. A new key, or an
+ * existing one that survives the patch, must use an endpoint that can carry it
+ * safely. An endpoint change without a new key drops the old secret, so that
+ * update stays legal even on plain HTTP. Checking here closes the direct-IPC
+ * path that bypasses the Settings dialog's own guard.
+ */
+export function keySaveError(
+  existingKeySurvives: boolean,
+  nextBaseUrl: string,
+  suppliedKey: string | null | undefined,
+): string | null {
+  if (suppliedKey === null) return null
+  const supplyingKey = Boolean(suppliedKey?.trim())
+  if (!supplyingKey && !existingKeySurvives) return null
+  return keyEndpointError(nextBaseUrl)
+}
+
+/** Bounded history of secrets that may still appear in retained diagnostics. */
+export class SecretHistory {
+  private readonly values: string[] = []
+  private static readonly LIMIT = 8
+
+  add(value: string | null | undefined): void {
+    const secret = value?.trim()
+    if (!secret || secret.length < 6) return
+
+    const existing = this.values.indexOf(secret)
+    if (existing !== -1) this.values.splice(existing, 1)
+    this.values.push(secret)
+    if (this.values.length > SecretHistory.LIMIT) {
+      this.values.splice(0, this.values.length - SecretHistory.LIMIT)
+    }
+  }
+
+  list(): string[] {
+    return [...this.values]
+  }
 }
 
 /**

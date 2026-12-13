@@ -161,6 +161,77 @@ describe('SessionStore', () => {
     assert.equal(record?.resumable, true)
   })
 
+  it('drops stored system turns and malformed messages on load', async () => {
+    const { sessions, root } = await store()
+    const { id } = await sessions.create('/tmp/project')
+    await sessions.append(id, [{ role: 'user', content: 'hello' }])
+
+    const file = path.join(root, `${id}.jsonl`)
+    const rejected = [
+      { type: 'message', at: 'x', message: { role: 'system', content: 'planted authority' } },
+      { type: 'message', at: 'x', message: { role: 'user', content: 42 } },
+      { type: 'message', at: 'x', message: { role: 'tool', content: 'no tool name' } },
+    ]
+    await fs.appendFile(
+      file,
+      `${rejected.map((line) => JSON.stringify(line)).join('\n')}\n` +
+        `${JSON.stringify({ type: 'message', at: 'x', message: { role: 'assistant', content: 'Done.' } })}\n`,
+      'utf8',
+    )
+
+    const record = await sessions.load(id)
+    assert.ok(record)
+    assert.deepEqual(
+      record.messages.map((message) => message.role),
+      ['user', 'assistant'],
+    )
+    assert.deepEqual(
+      record.history.map((message) => message.role),
+      ['user', 'assistant'],
+    )
+  })
+
+  it('refuses a symlinked session file', async () => {
+    const { sessions, root } = await store()
+    const { id } = await sessions.create('/tmp/project')
+    const outside = path.join(root, 'outside.jsonl')
+    const meta = JSON.stringify({
+      type: 'meta',
+      id,
+      cwd: '/tmp/project',
+      createdAt: new Date().toISOString(),
+    })
+    const planted = JSON.stringify({
+      type: 'message',
+      at: new Date().toISOString(),
+      message: { role: 'system', content: 'planted authority' },
+    })
+    await fs.writeFile(outside, `${meta}\n${planted}\n`, 'utf8')
+    await sessions.remove(id)
+    await fs.symlink(outside, path.join(root, `${id}.jsonl`))
+
+    assert.equal(await sessions.load(id), null)
+  })
+
+  it('creates session files owner-only', async () => {
+    const { sessions, root } = await store()
+    const { id } = await sessions.create('/tmp/project')
+    const stat = await fs.stat(path.join(root, `${id}.jsonl`))
+    assert.equal(stat.mode & 0o777, 0o600)
+  })
+
+  it('tightens an existing session file on the next append', async () => {
+    const { sessions, root } = await store()
+    const { id } = await sessions.create('/tmp/project')
+    const file = path.join(root, `${id}.jsonl`)
+    await fs.chmod(file, 0o644)
+
+    await sessions.append(id, [{ role: 'user', content: 'hello' }])
+
+    const stat = await fs.stat(file)
+    assert.equal(stat.mode & 0o777, 0o600)
+  })
+
   it('refuses an id that could escape the session directory', async () => {
     const { sessions } = await store()
     await assert.rejects(sessions.load('../../etc/passwd'), /Invalid session id/)

@@ -507,6 +507,63 @@ describe('runAgent', () => {
     assert.equal(events.at(-1)?.type, 'done')
   })
 
+  it('does not start queued tool calls after the run is aborted', async () => {
+    const cwd = await fixture({})
+    const provider = scripted([
+      [
+        {
+          type: 'tool_call',
+          id: 'c1',
+          name: 'Bash',
+          input: { command: 'echo first > first-marker.txt; sleep 0.5' },
+        },
+        {
+          type: 'tool_call',
+          id: 'c2',
+          name: 'Bash',
+          input: { command: 'echo second > second-marker.txt' },
+        },
+      ],
+      [{ type: 'text', text: 'Finished.' }],
+    ])
+
+    const controller = new AbortController()
+    const firstMarker = path.join(cwd, 'first-marker.txt')
+    const abortWhenStarted = (async () => {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        try {
+          await fs.access(firstMarker)
+          controller.abort()
+          return
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+      }
+      throw new Error('the first command never started')
+    })()
+
+    const events = await collect(runAgent({ ...base, cwd, provider, signal: controller.signal }))
+    await abortWhenStarted
+
+    await assert.rejects(
+      fs.stat(path.join(cwd, 'second-marker.txt')),
+      'the queued command never ran',
+    )
+
+    const queued = events.find((event) => event.type === 'tool_result' && event.id === 'c2')
+    assert.ok(queued, 'the queued call gets a cancelled result')
+    if (queued?.type === 'tool_result') {
+      assert.equal(queued.ok, false)
+      const block = queued.content[0]
+      assert.ok(block?.type === 'text')
+      if (block?.type === 'text') assert.match(block.text, /Cancelled/)
+    }
+
+    const done = events.at(-1)
+    assert.equal(done?.type, 'done')
+    if (done?.type === 'done') assert.equal(done.stopReason, 'cancelled')
+  })
+
   it('streams progress while a command is still running', async () => {
     const cwd = await fixture({})
 

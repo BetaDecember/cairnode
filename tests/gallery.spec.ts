@@ -30,3 +30,13 @@ test('permission card escapes bidi controls instead of reordering them', async (
   await expect(detail).toContainText('\\u202E')
   await expect(detail).not.toContainText('\u202E')
 })
+
+test('project memory dialog escapes bidi controls instead of reordering them', async ({ page }) => {
+  await page.goto('/?view=gallery&memory=1&theme=light')
+
+  const dialog = page.getByRole('dialog', { name: 'Project instructions' })
+  const content = dialog.locator('pre')
+
+  await expect(content).toContainText('\\u202E')
+  await expect(content).not.toContainText('\u202E')
+})

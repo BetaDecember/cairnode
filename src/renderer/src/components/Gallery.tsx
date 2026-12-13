@@ -1,5 +1,7 @@
 import type { Block } from '../lib/transcript'
+import type { ProjectMemoryStatus } from '@core/api'
 import { BlockView } from './blocks'
+import { ProjectMemoryDialog } from './ProjectMemory'
 
 /**
  * The component gallery is the visual test surface. Every block renders here in
@@ -138,7 +140,28 @@ const cases: Array<{ label: string; note?: string; block: Block }> = [
   },
 ]
 
+const memoryFixture: ProjectMemoryStatus = {
+  cwd: '/Users/dev/project',
+  files: [
+    {
+      name: 'AGENTS.md',
+      bytes: 128,
+      truncated: false,
+      content:
+        '# Project instructions\nRun the suite before committing.\n\u202Egnp.txt\u202C echo "trusted"\n',
+    },
+  ],
+  warnings: [],
+  fingerprint: 'fixture',
+  trust: 'untrusted',
+  bytes: 128,
+  truncated: false,
+}
+
 export function Gallery() {
+  // The dialog is only mounted on request so the visual baseline stays fixed.
+  const showMemory = new URLSearchParams(window.location.search).has('memory')
+
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-[760px] px-6 py-7">
@@ -161,6 +184,7 @@ export function Gallery() {
           ))}
         </div>
       </div>
+      {showMemory && <ProjectMemoryDialog memory={memoryFixture} onClose={() => undefined} />}
     </div>
   )
 }

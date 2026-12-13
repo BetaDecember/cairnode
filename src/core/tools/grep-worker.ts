@@ -38,7 +38,12 @@ async function run() {
   for (const file of files) {
     if (results.length >= maxResults) break
     try {
-      const handle = await fs.open(file, constants.O_RDONLY | constants.O_NONBLOCK)
+      // O_NOFOLLOW closes the check-to-open window: a leaf that main validated
+      // and a local writer replaced with a symlink is rejected here.
+      const handle = await fs.open(
+        file,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      )
       let content = ''
       try {
         const stat = await handle.stat()

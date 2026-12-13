@@ -42,6 +42,25 @@ async function waitForExit(pid: number, timeoutMs = 5_000): Promise<boolean> {
 }
 
 describe('Bash tool', () => {
+  it('does not spawn a shell when the signal is already aborted', async () => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'cairnode-bash-'))
+    const controller = new AbortController()
+    controller.abort()
+
+    try {
+      const result = await bash.execute(
+        { command: 'echo direct > direct-marker.txt' },
+        { cwd, signal: controller.signal },
+      )
+
+      assert.equal(result.ok, false)
+      assert.match(result.content, /Cancelled/)
+      await assert.rejects(fs.stat(path.join(cwd, 'direct-marker.txt')))
+    } finally {
+      await fs.rm(cwd, { recursive: true, force: true })
+    }
+  })
+
   it('kills the detached process group when the run is aborted', async () => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'cairnode-bash-'))
     const pidFile = path.join(cwd, 'child.pid')

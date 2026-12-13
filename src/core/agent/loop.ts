@@ -230,6 +230,29 @@ export async function* runAgent(options: AgentRunOptions): AsyncGenerator<AgentE
     if (options.onMessage) await options.onMessage(message)
   }
 
+  /**
+   * Answer a queued call that must not run because the run was stopped.
+   *
+   * The transcript still needs a result for every assistant tool call, or the
+   * next turn would see a dangling call and the provider would reject it.
+   */
+  const cancelledResult = async (call: { id: string; name: string }): Promise<AgentEvent> => {
+    const content = 'Cancelled.'
+    await append({
+      role: 'tool',
+      toolName: call.name,
+      toolCallId: call.id,
+      ok: false,
+      content,
+    })
+    return {
+      type: 'tool_result',
+      id: call.id,
+      ok: false,
+      content: [{ type: 'text', text: content }],
+    }
+  }
+
   const usageFor = (promptTokens: number, outputTokens: number, estimated: boolean, cached = 0) => ({
     promptTokens,
     outputTokens,
@@ -471,6 +494,14 @@ export async function* runAgent(options: AgentRunOptions): AsyncGenerator<AgentE
       await append({ role: 'assistant', content: text, thinking, toolCalls: calls })
 
       for (const call of calls) {
+        // An abort can land while an earlier call in this batch is still
+        // running. Stop before starting anything that has not begun yet.
+        if (options.signal?.aborted) {
+          yield await cancelledResult(call)
+          yield { type: 'session_state', state: 'working' }
+          continue
+        }
+
         const tool = toolByName(call.name)
 
         if (!tool) {
@@ -580,6 +611,14 @@ export async function* runAgent(options: AgentRunOptions): AsyncGenerator<AgentE
 
         if (call.name === 'TodoWrite') {
           yield { type: 'todo_update', items: toTodoItems(call.input['items']) }
+        }
+
+        // Re-check after the permission decision: an abort that arrived while
+        // the prompt was open must not let this call start.
+        if (options.signal?.aborted) {
+          yield await cancelledResult(call)
+          yield { type: 'session_state', state: 'working' }
+          continue
         }
 
         // Tool execution is awaited, so buffered output is drained here and

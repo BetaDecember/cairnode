@@ -218,6 +218,9 @@ const bash: Tool = {
   async execute(input, context): Promise<ToolResult> {
     const command = String(input['command'] ?? '').trim()
     if (!command) return failure('command is empty.')
+    // A queued call can reach execute after the user pressed Stop. Never spawn
+    // a shell for an already-cancelled run.
+    if (context.signal?.aborted) return failure('Cancelled.')
     const timeoutMs = Math.min(600_000, Number(input['timeout_ms'] ?? 120_000))
 
     return await new Promise<ToolResult>((resolveResult) => {
@@ -256,10 +259,13 @@ const bash: Tool = {
       }, timeoutMs)
 
       const onAbort = () => {
+        clearTimeout(timer)
         killGroup()
         finish({ ok: false, content: 'Cancelled.' })
       }
       context.signal?.addEventListener('abort', onAbort, { once: true })
+      // Close the window between the pre-check and installing the listener.
+      if (context.signal?.aborted) onAbort()
 
       const collect = (chunk: Buffer) => {
         const text = chunk.toString()

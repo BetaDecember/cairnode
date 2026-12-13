@@ -53,6 +53,7 @@ const api: CairnodeApi = {
 
   workspace: {
     pick: () => ipcRenderer.invoke('workspace:pick'),
+    approve: (sessionId: string) => ipcRenderer.invoke('workspace:approve', { id: sessionId }),
     files: (sessionId: string) => ipcRenderer.invoke('workspace:files', { id: sessionId }),
   },
 

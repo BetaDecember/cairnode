@@ -134,7 +134,7 @@ export function ProjectMemoryDialog({
               Project instructions
             </h2>
             <p className="mt-0.5 truncate font-mono text-[11px] text-ink-faint" title={memory.cwd}>
-              {shortPath(memory.cwd)}
+              {escapeBidiControls(shortPath(memory.cwd))}
             </p>
           </div>
           <button

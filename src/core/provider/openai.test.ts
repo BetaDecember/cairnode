@@ -318,4 +318,96 @@ describe('OpenAIProvider', () => {
     )
     assert.equal(models[0]?.contextWindow, 8192)
   })
+
+  it('rejects an oversized stream line', async () => {
+    const transport = fakeFetch([
+      streamResponse(`data: ${'a'.repeat(1_000_001)}\n\n`, 64 * 1024),
+    ])
+    const provider = new OpenAIProvider({
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      fetchImpl: transport,
+    })
+
+    await assert.rejects(() => collect(provider, base), /Stream chunk exceeded the size limit/)
+  })
+
+  it('bounds accumulated tool arguments across fragments', async () => {
+    const fragments = Array.from({ length: 9 }, (_, index) =>
+      JSON.stringify({
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  ...(index === 0 ? { id: 'call_big' } : {}),
+                  function: {
+                    ...(index === 0 ? { name: 'Write' } : {}),
+                    arguments: 'a'.repeat(900_000),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    )
+    const transport = fakeFetch([streamResponse(sse(...fragments), 64 * 1024)])
+    const provider = new OpenAIProvider({
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      fetchImpl: transport,
+    })
+
+    await assert.rejects(() => collect(provider, base), /Tool arguments exceeded the size limit/)
+  })
+
+  it('bounds an oversized model list response', async () => {
+    const transport = fakeFetch([
+      new Response('x'.repeat(4 * 1024 * 1024 + 1), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    ])
+    const provider = new OpenAIProvider({
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      fetchImpl: transport,
+    })
+
+    await assert.rejects(() => provider.listModels(), /response exceeded 4096KB/)
+  })
+
+  it('treats a malformed model list as empty instead of crashing', async () => {
+    const transport = fakeFetch([
+      new Response(JSON.stringify({ data: null }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    ])
+    const provider = new OpenAIProvider({
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      fetchImpl: transport,
+    })
+
+    assert.deepEqual(await provider.listModels(), [])
+  })
+
+  it('bounds the number of tool calls in one turn', async () => {
+    const calls = Array.from({ length: 65 }, (_, index) => ({
+      index,
+      id: `call_${index}`,
+      function: { name: 'Read', arguments: '{}' },
+    }))
+    const transport = fakeFetch([
+      streamResponse(
+        sse(JSON.stringify({ choices: [{ delta: { tool_calls: calls } }] })),
+        64 * 1024,
+      ),
+    ])
+    const provider = new OpenAIProvider({
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      fetchImpl: transport,
+    })
+
+    await assert.rejects(() => collect(provider, base), /too many tool calls/)
+  })
 })

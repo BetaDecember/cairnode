@@ -150,7 +150,7 @@ function ToolCard({
             'max-h-64 overflow-auto border-t border-line bg-panel-2/50 px-3 py-2.5 text-ink-muted',
           )}
         >
-          {output}
+          {escapeBidiControls(output)}
         </pre>
       )}
     </div>
@@ -179,7 +179,9 @@ function DiffCard({
         className="flex w-full items-center gap-2 px-3 py-2 text-left"
       >
         <File size={14} className="shrink-0 text-ink-faint" />
-        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">{path}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">
+          {escapeBidiControls(path)}
+        </span>
         <span className="shrink-0 font-mono text-[11px] text-ok">+{added}</span>
         <span className="shrink-0 font-mono text-[11px] text-danger">−{removed}</span>
         <span className="shrink-0 text-ink-faint">
@@ -202,7 +204,9 @@ function DiffCard({
               <span className="w-4 shrink-0 select-none text-right text-ink-faint">
                 {index + 1}
               </span>
-              <span className="whitespace-pre-wrap break-all">{line || ' '}</span>
+              <span className="whitespace-pre-wrap break-all">
+                {escapeBidiControls(line) || ' '}
+              </span>
             </div>
           ))}
         </div>
@@ -283,10 +287,10 @@ function PermissionCard({
           </button>
           <button
             type="button"
-            onClick={() => void respond(id, 'allow_session')}
+            onClick={() => void respond(id, 'allow_run')}
             className="rounded-control border border-line bg-panel px-2.5 py-1 text-[12px] font-medium text-ink transition-colors hover:bg-panel-2"
           >
-            Allow all {tool} for this session
+            Allow all {tool} for this run
           </button>
           <button
             type="button"

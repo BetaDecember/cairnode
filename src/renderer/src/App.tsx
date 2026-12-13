@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { escapeBidiControls } from '@core/display'
 import { Composer } from './components/Composer'
 import { Gallery } from './components/Gallery'
 import { ProjectMemoryBar } from './components/ProjectMemory'
@@ -87,7 +88,7 @@ export default function App() {
       {notice && (
         <div className="flex items-center gap-3 border-b border-warn/30 bg-warn/8 px-4 py-1.5 text-[12px] text-ink">
           <span className="size-1.5 shrink-0 rounded-full bg-warn" />
-          <span className="min-w-0 flex-1 truncate">{notice}</span>
+          <span className="min-w-0 flex-1 truncate">{escapeBidiControls(notice)}</span>
           <button
             type="button"
             onClick={dismissNotice}
@@ -103,6 +104,7 @@ export default function App() {
         <main className="flex min-w-0 flex-1 flex-col bg-canvas">
           {view === 'app' ? (
             <>
+              <FolderBar />
               <ProjectMemoryBar />
               <Transcript />
               <ResumeBar />
@@ -115,6 +117,43 @@ export default function App() {
       </div>
 
       <SettingsDialog />
+    </div>
+  )
+}
+
+/**
+ * A restored session points at a folder the picker approved in an earlier
+ * process. Loading the session is not approval: a session file outside the app
+ * could name any directory, so tools and memory stay off until the user picks
+ * that same folder again.
+ */
+function FolderBar() {
+  const rootApproved = useApp((state) => state.rootApproved)
+  const activeId = useApp((state) => state.activeId)
+  const cwd = useApp((state) => state.cwd)
+  const approveRoot = useApp((state) => state.approveRoot)
+
+  if (rootApproved || !activeId) return null
+
+  const name = cwd?.split('/').filter(Boolean).at(-1) ?? cwd ?? 'this folder'
+
+  return (
+    <div className="shrink-0 px-6 pt-2">
+      <div className="mx-auto flex w-full max-w-[760px] items-start gap-2 rounded-control border border-warn/35 bg-warn/6 px-3 py-2 text-[11.5px] leading-[1.5] text-ink-muted">
+        <span className="mt-[5px] size-1.5 shrink-0 rounded-full bg-warn" />
+        <span className="min-w-0 flex-1">
+          <span className="text-ink">Approve {escapeBidiControls(name)} before the agent can use tools.</span>{' '}
+          The folder was opened in an earlier session; choose it again to confirm it is the
+          project you meant.
+        </span>
+        <button
+          type="button"
+          onClick={() => void approveRoot()}
+          className="shrink-0 rounded-control border border-line bg-panel px-2 py-0.5 text-[11.5px] font-medium text-ink transition-colors hover:bg-panel-2"
+        >
+          Approve folder
+        </button>
+      </div>
     </div>
   )
 }

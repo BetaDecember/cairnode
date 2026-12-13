@@ -92,7 +92,17 @@ export function runGrepWorker(options: {
   maxFileBytes: number
 }): Promise<GrepOutcome> {
   return new Promise((resolve) => {
-    const worker = new Worker(GREP_WORKER_SOURCE, { eval: true, workerData: options })
+    const worker = new Worker(GREP_WORKER_SOURCE, {
+      eval: true,
+      workerData: options,
+      // The scan is bounded by the file cap and result count; the heap cap
+      // turns an unexpected allocation into a worker error instead of growing
+      // the main process without limit.
+      resourceLimits: {
+        maxOldGenerationSizeMb: 128,
+        maxYoungGenerationSizeMb: 32,
+      },
+    })
     let settled = false
     let timer: ReturnType<typeof setTimeout> | null = null
 

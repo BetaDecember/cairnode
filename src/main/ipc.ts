@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import fs from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { DiagnosticsLog } from '../core/diagnostics.ts'
@@ -36,6 +37,8 @@ const BaseUrl = z
 const CreateInput = z.object({ cwd: z.string().min(1).max(4096).optional() }).strict()
 
 const SessionIdInput = z.object({ id: SessionId }).strict()
+
+const ApproveInput = z.object({ id: SessionId }).strict()
 
 const SendInput = z
   .object({
@@ -87,7 +90,7 @@ const SettingsPatchInput = z
 const RespondInput = z
   .object({
     requestId: z.string().min(1).max(128),
-    decision: z.enum(['allow_once', 'allow_session', 'deny']),
+    decision: z.enum(['allow_once', 'allow_run', 'deny']),
   })
   .strict()
 
@@ -108,17 +111,35 @@ export function registerIpc(): AgentHost {
   /**
    * A session may only point at a directory the user has actually chosen.
    * Otherwise a compromised renderer could create a session rooted at `/` and
-   * use the agent's tools to write anywhere on disk. Stored sessions re-approve
-   * their own folder on load, so upgrades keep working; new sessions start
-   * empty and require the native folder picker.
+   * use the agent's tools to write anywhere on disk. Roots are stored as real
+   * paths; a stored `meta.cwd` is not approval by itself, so a session opened
+   * after a restart must have its folder picked again before tools can run.
    */
   const approvedRoots = new Set<string>()
   let lastCwd: string | null = null
 
-  function requireApprovedRoot(record: { meta: { cwd: string } }): void {
-    if (!approvedRoots.has(record.meta.cwd)) {
-      throw new Error('Open the session before reading its project instructions.')
+  async function canonicalDirectory(value: string): Promise<string> {
+    const real = await fs.realpath(value)
+    const info = await fs.stat(real)
+    if (!info.isDirectory()) throw new Error('Choose a folder, not a file.')
+    return real
+  }
+
+  async function requireApprovedRoot(record: { meta: { cwd: string } }): Promise<void> {
+    // Compare canonical paths. A stored session from an older build may hold
+    // the picker's string rather than a resolved path, and a folder reached
+    // through a symlink is still the same folder the user approved.
+    const canonical = await canonicalDirectory(record.meta.cwd).catch(() => null)
+    if (canonical === null || !approvedRoots.has(canonical)) {
+      throw new Error('Approve this session’s folder before the agent can use its tools.')
     }
+  }
+
+  async function requireApprovedSession(id: string) {
+    const record = await store.load(id)
+    if (!record) throw new Error('No such session.')
+    await requireApprovedRoot(record)
+    return record
   }
 
   ipcMain.handle('app:info', () => ({
@@ -145,9 +166,13 @@ export function registerIpc(): AgentHost {
 
   ipcMain.handle('session:create', async (_event, raw: unknown) => {
     const input = CreateInput.parse(raw ?? {})
-    const root = input.cwd ?? lastCwd
+    const requested = input.cwd ?? lastCwd
+    if (!requested) {
+      throw new Error('Choose the project folder with the folder picker first.')
+    }
 
-    if (!root || !approvedRoots.has(root)) {
+    const root = await canonicalDirectory(requested)
+    if (!approvedRoots.has(root)) {
       throw new Error('Choose the project folder with the folder picker first.')
     }
 
@@ -161,11 +186,23 @@ export function registerIpc(): AgentHost {
     const record = await store.load(id)
     if (!record) return null
 
-    // The folder was approved when this session was created, so restoring it
-    // re-approves the same project for new sessions and the agent's tools.
-    approvedRoots.add(record.meta.cwd)
+    // Loading is not approval. A session file can be edited outside the app,
+    // so only a root the picker approved in this process may expose memory or
+    // run tools.
+    const canonical = await canonicalDirectory(record.meta.cwd).catch(() => null)
+    const rootApproved = canonical !== null && approvedRoots.has(canonical)
 
-    const memory = await readMemory(record.meta.cwd, trust)
+    const memory = rootApproved
+      ? (await readMemory(record.meta.cwd, trust)).status
+      : {
+          cwd: record.meta.cwd,
+          files: [],
+          warnings: [],
+          fingerprint: '',
+          trust: 'untrusted' as const,
+          bytes: 0,
+          truncated: false,
+        }
 
     // Return only the public shape: `history` is for the agent, not a window.
     return {
@@ -174,7 +211,8 @@ export function registerIpc(): AgentHost {
       compactions: record.compactions,
       resumable: record.resumable,
       running: host.isRunning(id),
-      memory: memory.status,
+      rootApproved,
+      memory,
     }
   })
 
@@ -188,7 +226,7 @@ export function registerIpc(): AgentHost {
     const { id } = SessionIdInput.parse(raw)
     const record = await store.load(id)
     if (!record) throw new Error('No such session.')
-    requireApprovedRoot(record)
+    await requireApprovedRoot(record)
     return (await readMemory(record.meta.cwd, trust)).status
   })
 
@@ -196,7 +234,7 @@ export function registerIpc(): AgentHost {
     const input = MemoryTrustInput.parse(raw)
     const record = await store.load(input.sessionId)
     if (!record) throw new Error('No such session.')
-    requireApprovedRoot(record)
+    await requireApprovedRoot(record)
 
     // The renderer supplies the fingerprint it displayed. Re-read first: if
     // the file changed between display and click, ask the user to look again
@@ -214,17 +252,21 @@ export function registerIpc(): AgentHost {
     return { trusted: next.state === 'trusted', status: next.status }
   })
 
-  ipcMain.handle('chat:send', async (_event, raw: unknown) =>
-    host.send(SendInput.parse(raw)),
-  )
+  ipcMain.handle('chat:send', async (_event, raw: unknown) => {
+    const input = SendInput.parse(raw)
+    await requireApprovedSession(input.sessionId)
+    return host.send(input)
+  })
 
   ipcMain.handle('chat:abort', async (_event, raw: unknown) => {
     host.abort(AbortInput.parse(raw).sessionId)
   })
 
-  ipcMain.handle('chat:compact', async (_event, raw: unknown) =>
-    host.compact(CompactInput.parse(raw)),
-  )
+  ipcMain.handle('chat:compact', async (_event, raw: unknown) => {
+    const input = CompactInput.parse(raw)
+    await requireApprovedSession(input.sessionId)
+    return host.compact(input)
+  })
 
   ipcMain.handle('permission:respond', async (_event, raw: unknown) => {
     const input = RespondInput.parse(raw)
@@ -238,7 +280,8 @@ export function registerIpc(): AgentHost {
 
     // Mentions are a project feature: only a folder the user opened in this
     // run can be indexed, so the list cannot roam the disk.
-    if (!approvedRoots.has(record.meta.cwd)) return []
+    const canonical = await canonicalDirectory(record.meta.cwd).catch(() => null)
+    if (canonical === null || !approvedRoots.has(canonical)) return []
 
     return listProjectFiles(record.meta.cwd)
   })
@@ -253,9 +296,39 @@ export function registerIpc(): AgentHost {
     const picked = result.filePaths[0]
     if (result.canceled || !picked) return null
 
-    approvedRoots.add(picked)
-    lastCwd = picked
-    return picked
+    // Store the real path so an approval is not invalidated by a symlink or a
+    // trailing separator, and so stored session paths compare exactly.
+    const root = await canonicalDirectory(picked)
+    approvedRoots.add(root)
+    lastCwd = root
+    return root
+  })
+
+  ipcMain.handle('workspace:approve', async (_event, raw: unknown) => {
+    const { id } = ApproveInput.parse(raw)
+    const record = await store.load(id)
+    if (!record) throw new Error('No such session.')
+
+    const expected = await canonicalDirectory(record.meta.cwd).catch(() => null)
+    if (!expected) return { approved: false }
+
+    // Re-approval is a fresh user gesture for this exact folder. Picking a
+    // different folder must not silently transfer the session.
+    const result = await dialog.showOpenDialog({
+      title: 'Approve this session’s folder',
+      buttonLabel: 'Approve folder',
+      defaultPath: expected,
+      properties: ['openDirectory'],
+    })
+    const picked = result.filePaths[0]
+    if (result.canceled || !picked) return { approved: false }
+
+    const root = await canonicalDirectory(picked).catch(() => null)
+    if (root !== expected) return { approved: false }
+
+    approvedRoots.add(expected)
+    lastCwd = expected
+    return { approved: true }
   })
 
   ipcMain.handle('diagnostics:export', async (event) => {

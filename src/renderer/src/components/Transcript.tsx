@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { TranscriptItem } from '../lib/transcript'
 import { shortPath } from '../lib/path'
+import { escapeBidiControls } from '@core/display'
 import { useApp } from '../state/store'
 import { BlockView } from './blocks'
 import { ChevronDown, Folder, Sparkle } from './icons'
@@ -175,7 +176,7 @@ function EmptyState() {
         {cwd ? (
           <div className="mt-5 inline-flex max-w-full items-center gap-2 rounded-control border border-line bg-panel px-2.5 py-1.5 font-mono text-[11.5px] text-ink-muted">
             <Folder size={13} className="shrink-0 text-ink-faint" />
-            <span className="truncate">{shortPath(cwd)}</span>
+            <span className="truncate">{escapeBidiControls(shortPath(cwd))}</span>
           </div>
         ) : (
           <button

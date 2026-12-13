@@ -101,4 +101,43 @@ describe('TrustStore', () => {
       await fs.rm(root, { recursive: true, force: true })
     }
   })
+
+  it('does not follow a symlinked trust file', async () => {
+    const root = await temp()
+    try {
+      const file = path.join(root, 'trust.json')
+      const project = path.join(root, 'project')
+      await fs.mkdir(project)
+
+      const outside = path.join(root, 'outside.json')
+      await fs.writeFile(
+        outside,
+        JSON.stringify({
+          version: 1,
+          directories: { [path.resolve(project)]: { fingerprint: PRINT_A, trustedAt: 'x' } },
+        }),
+      )
+      await fs.symlink(outside, file)
+
+      const store = new TrustStore(file)
+      assert.equal(await store.state(project, PRINT_A), 'untrusted')
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('treats an oversized trust file as untrusted', async () => {
+    const root = await temp()
+    try {
+      const file = path.join(root, 'trust.json')
+      const project = path.join(root, 'project')
+      await fs.mkdir(project)
+      await fs.writeFile(file, 'a'.repeat(2 * 1024 * 1024 + 1))
+
+      const store = new TrustStore(file)
+      assert.equal(await store.state(project, PRINT_A), 'untrusted')
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
+  })
 })

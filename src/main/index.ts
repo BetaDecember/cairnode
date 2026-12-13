@@ -1,8 +1,25 @@
-import { app, BrowserWindow, powerMonitor, shell } from 'electron'
+import { app, BrowserWindow, powerMonitor, session, shell } from 'electron'
 import { join } from 'node:path'
 import { registerIpc } from './ipc'
 
 const isDev = !app.isPackaged
+
+/**
+ * The renderer's meta policy is the baseline. A real header is added for the
+ * packaged app because `frame-ancestors` is ignored in a meta tag.
+ */
+const PACKAGED_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'none'",
+].join('; ')
 
 type Host = ReturnType<typeof registerIpc>
 let host: Host | null = null
@@ -37,9 +54,19 @@ function createWindow(agentHost: Host): BrowserWindow {
     if (url !== win.webContents.getURL()) event.preventDefault()
   })
 
-  // External links open in the user's browser, never in-app.
+  // There is no webview in this app; refuse to attach one even if a future
+  // renderer bug or a compromised dependency tries.
+  win.webContents.on('will-attach-webview', (event) => event.preventDefault())
+
+  // External links open in the user's browser, never in-app. Parse rather than
+  // prefix-match so `https://` is the real scheme, and allow only https.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://')) void shell.openExternal(url)
+    try {
+      const target = new URL(url)
+      if (target.protocol === 'https:') void shell.openExternal(target.toString())
+    } catch {
+      // A malformed URL gets no handler at all.
+    }
     return { action: 'deny' }
   })
 
@@ -55,6 +82,19 @@ function createWindow(agentHost: Host): BrowserWindow {
 
 void app.whenReady().then(() => {
   host = registerIpc()
+
+  if (!isDev) {
+    // Add a header policy so `frame-ancestors` is actually enforced; the meta
+    // tag in index.html remains the baseline for development.
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      callback({
+        responseHeaders: {
+          ...details.responseHeaders,
+          'Content-Security-Policy': [PACKAGED_CSP],
+        },
+      })
+    })
+  }
 
   // A suspended machine stops network reads; end the turn instead of letting
   // it look alive until the socket eventually times out.

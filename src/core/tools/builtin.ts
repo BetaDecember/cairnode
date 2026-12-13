@@ -20,8 +20,27 @@ const MAX_GREP_FILE_BYTES = 400_000
 const MAX_GREP_RESULTS = 200
 /** Bound the walk even when many entries fail the real-path check. */
 const MAX_GLOB_VISITS = 20_000
-/** Long enough for any real command; the tail is marked when this is exceeded. */
-const MAX_PERMISSION_DETAIL = 8_000
+/** Bound the command so a model cannot freeze the approval card or the shell. */
+const MAX_BASH_COMMAND_CHARS = 64_000
+/** The card cannot review a novel-sized write; the same bound protects memory. */
+const MAX_WRITE_CHARS = 1_000_000
+/** Enough content for a useful approval preview without a huge DOM node. */
+const MAX_PREVIEW_CHARS = 12_000
+
+function previewForCard(text: string): string {
+  if (text.length <= MAX_PREVIEW_CHARS) return text
+  return `${text.slice(0, MAX_PREVIEW_CHARS)}\n… ${text.length - MAX_PREVIEW_CHARS} more characters not shown …`
+}
+
+function inputSizeError(input: Record<string, unknown>): string | null {
+  for (const key of ['content', 'new_string']) {
+    const value = input[key]
+    if (typeof value === 'string' && value.length > MAX_WRITE_CHARS) {
+      return `${key} is ${value.length} characters; the limit is ${MAX_WRITE_CHARS}. Split the write into smaller edits.`
+    }
+  }
+  return null
+}
 
 /* -------------------------------------------------------------------- Read */
 
@@ -54,7 +73,7 @@ const read: Tool = {
       return failure(messageOf(error))
     }
 
-    const read = await readRegularFile(path, label)
+    const read = await readRegularFile(path, label, { root: context.cwd })
     if (!read.ok) return failure(read.error)
     const raw = read.content
 
@@ -76,10 +95,17 @@ const write: Tool = {
   name: 'Write',
   description: 'Create or overwrite a file with the given content.',
   risk: 'medium',
-  validate: writePathError,
+  validate: async (input, context) => {
+    const invalid = await writePathError(input, context)
+    return invalid ?? inputSizeError(input)
+  },
   summarize(input) {
     const content = String(input['content'] ?? '')
     return `${String(input['path'] ?? '?')} (${content.split('\n').length} lines)`
+  },
+  permissionDetail(input) {
+    const content = String(input['content'] ?? '')
+    return `${String(input['path'] ?? '?')}\n\n${previewForCard(escapeBidiControls(content))}`
   },
   parameters: {
     type: 'object',
@@ -99,8 +125,10 @@ const write: Tool = {
     }
 
     const content = String(input['content'] ?? '')
+    const sizeError = inputSizeError(input)
+    if (sizeError) return failure(sizeError)
     await fs.mkdir(dirname(path), { recursive: true })
-    await writeFileNoFollow(path, content, label)
+    await writeFileNoFollow(path, content, label, context.cwd)
     const shown = displayPath(context.cwd, resolveWithin(context.cwd, label))
 
     const lines = content.split('\n')
@@ -123,9 +151,17 @@ const edit: Tool = {
   name: 'Edit',
   description: 'Replace an exact string in a file. old_string must match exactly once.',
   risk: 'medium',
-  validate: pathError,
+  validate: async (input, context) => {
+    const invalid = await pathError(input, context)
+    return invalid ?? inputSizeError(input)
+  },
   summarize(input) {
     return String(input['path'] ?? '?')
+  },
+  permissionDetail(input) {
+    const oldText = escapeBidiControls(String(input['old_string'] ?? ''))
+    const newText = escapeBidiControls(String(input['new_string'] ?? ''))
+    return `${String(input['path'] ?? '?')}\n\n--- remove ---\n${previewForCard(oldText)}\n\n--- add ---\n${previewForCard(newText)}`
   },
   parameters: {
     type: 'object',
@@ -151,8 +187,10 @@ const edit: Tool = {
     const replaceAll = input['replace_all'] === true
 
     if (!oldString) return failure('old_string is empty.')
+    const sizeError = inputSizeError(input)
+    if (sizeError) return failure(sizeError)
 
-    const read = await readRegularFile(path, label)
+    const read = await readRegularFile(path, label, { root: context.cwd })
     if (!read.ok) return failure(read.error)
     const before = read.content
     const occurrences = before.split(oldString).length - 1
@@ -172,7 +210,7 @@ const edit: Tool = {
       ? before.split(oldString).join(newString)
       : before.replace(oldString, newString)
 
-    await writeFileNoFollow(path, after, label)
+    await writeFileNoFollow(path, after, label, context.cwd)
     const shown = displayPath(context.cwd, resolveWithin(context.cwd, label))
 
     return {
@@ -202,10 +240,9 @@ const bash: Tool = {
     return `$ ${escapeBidiControls(command.slice(0, 160))}`
   },
   permissionDetail(input) {
-    const command = String(input['command'] ?? '')
-    const shown = escapeBidiControls(command.slice(0, MAX_PERMISSION_DETAIL))
-    if (command.length <= MAX_PERMISSION_DETAIL) return shown
-    return `${shown}\n… ${command.length - MAX_PERMISSION_DETAIL} more characters not shown …`
+    // Show the whole command. A truncated card that executes the full command
+    // is a display-integrity hole: the approval must cover every byte.
+    return escapeBidiControls(String(input['command'] ?? ''))
   },
   parameters: {
     type: 'object',
@@ -221,6 +258,11 @@ const bash: Tool = {
     // A queued call can reach execute after the user pressed Stop. Never spawn
     // a shell for an already-cancelled run.
     if (context.signal?.aborted) return failure('Cancelled.')
+    if (command.length > MAX_BASH_COMMAND_CHARS) {
+      return failure(
+        `Command is ${command.length} characters; the limit is ${MAX_BASH_COMMAND_CHARS}. Split it into smaller commands.`,
+      )
+    }
     const timeoutMs = Math.min(600_000, Number(input['timeout_ms'] ?? 120_000))
 
     return await new Promise<ToolResult>((resolveResult) => {
@@ -333,11 +375,15 @@ const glob: Tool = {
       exclude: ['**/node_modules/**', '**/.git/**', '**/out/**', '**/dist/**'],
     })) {
       if (scanned++ >= MAX_GLOB_VISITS) break
-      // A symlink inside the project can still point outside it. Resolve every
-      // match and drop the ones whose real target escapes the root.
+      // A symlink inside the project can still point outside it. Node's glob
+      // follows directory links, so resolve every match and drop both outside
+      // targets and paths reached through any symlink. A link that points back
+      // inside is still a different path than the user reviewed; skipping it
+      // also avoids duplicate listings and link cycles.
       try {
-        const target = await fs.realpath(join(context.cwd, entry))
-        if (!isWithin(root, target)) continue
+        const lexical = join(root, entry)
+        const target = await fs.realpath(lexical)
+        if (target !== lexical || !isWithin(root, target)) continue
         matches.push({ entry, path: target })
       } catch {
         continue
@@ -409,8 +455,10 @@ const grep: Tool = {
     })) {
       if (scanned++ >= MAX_GREP_FILES) break
       try {
-        const target = await fs.realpath(join(context.cwd, entry))
-        if (!isWithin(root, target)) continue
+        const lexical = join(root, entry)
+        const target = await fs.realpath(lexical)
+        // Skip every symlink-reached path, not only outside targets.
+        if (target !== lexical || !isWithin(root, target)) continue
         const stat = await fs.lstat(target)
         if (!stat.isFile() || stat.size > MAX_GREP_FILE_BYTES) continue
         files.push(target)

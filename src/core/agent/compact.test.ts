@@ -179,6 +179,7 @@ describe('compactConversation', () => {
     assert.equal(result.dropped, 3)
     assert.equal(result.messages.length, 2)
     assert.equal(result.messages[0]?.synthetic, 'summary')
+    assert.equal(result.messages[0]?.role, 'assistant')
     assert.match(result.messages[0]?.content ?? '', /^Summary of earlier work/)
     assert.equal(result.messages[1]?.content, 'Add multiply to math.js')
 
@@ -253,5 +254,6 @@ describe('compactConversation', () => {
 
   it('keeps the summary prefix stable for restored sessions', () => {
     assert.equal(summaryMessage('x').content, `${SUMMARY_PREFIX}\n\nx`)
+    assert.equal(summaryMessage('x').role, 'assistant')
   })
 })

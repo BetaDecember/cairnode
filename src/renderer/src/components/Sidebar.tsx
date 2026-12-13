@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import type { SessionMeta } from '@core/types'
+import { escapeBidiControls } from '@core/display'
 import { cn } from '../lib/cn'
 import { useApp } from '../state/store'
 import { Folder, Search, X } from './icons'
@@ -145,10 +146,10 @@ export function Sidebar() {
                           active ? 'font-medium text-clay' : 'text-ink',
                         )}
                       >
-                        {session.title}
+                        {escapeBidiControls(session.title)}
                       </div>
                       <div className="mt-0.5 truncate text-[11.5px] leading-[1.3] text-ink-faint">
-                        {confirming ? 'Delete this session?' : session.preview}
+                        {confirming ? 'Delete this session?' : escapeBidiControls(session.preview)}
                       </div>
                     </button>
 

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ProjectMemoryStatus } from '@core/api'
+import { escapeBidiControls } from '@core/display'
 import { cn } from '../lib/cn'
 import { shortPath } from '../lib/path'
 import { useApp } from '../state/store'
@@ -88,7 +89,7 @@ export function ProjectMemoryBar() {
   )
 }
 
-function ProjectMemoryDialog({
+export function ProjectMemoryDialog({
   memory,
   onClose,
 }: {
@@ -184,7 +185,7 @@ function ProjectMemoryDialog({
                 )}
               </div>
               <pre className="max-h-[340px] overflow-auto rounded-control border border-line bg-canvas px-3 py-2.5 font-mono text-[11px] leading-[1.6] whitespace-pre-wrap text-ink">
-                {file.content}
+                {escapeBidiControls(file.content)}
               </pre>
             </section>
           ))}

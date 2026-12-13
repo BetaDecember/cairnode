@@ -102,6 +102,8 @@ interface AppState {
   sessions: SessionMeta[]
   activeId: string | null
   cwd: string | null
+  /** The active folder was approved in this process; restored sessions need a pick. */
+  rootApproved: boolean
   fold: Fold
   running: boolean
   /** The active session stopped mid-turn; sending continues it. */
@@ -143,6 +145,7 @@ interface AppState {
   refreshSessions(): Promise<void>
   newSession(): Promise<void>
   chooseFolder(): Promise<void>
+  approveRoot(): Promise<void>
   openSession(id: string): Promise<void>
   deleteSession(id: string): Promise<void>
 
@@ -160,7 +163,7 @@ async function ensureSession(get: () => AppState, set: (partial: Partial<AppStat
   // A session is always rooted at a folder the user picked. If this is the
   // first run, open the picker now instead of failing the send.
   const cwd = get().cwd
-  if (!cwd) {
+  if (!cwd || !get().rootApproved) {
     await get().chooseFolder()
     return get().activeId
   }
@@ -168,7 +171,14 @@ async function ensureSession(get: () => AppState, set: (partial: Partial<AppStat
   try {
     const meta = await window.api.sessions.create(cwd)
     resetIds()
-    set({ activeId: meta.id, cwd: meta.cwd, fold: emptyFold(), retry: null, memory: null })
+    set({
+      activeId: meta.id,
+      cwd: meta.cwd,
+      rootApproved: true,
+      fold: emptyFold(),
+      retry: null,
+      memory: null,
+    })
     await get().refreshSessions()
     await get().refreshMemory(meta.id)
     return meta.id
@@ -185,6 +195,7 @@ export const useApp = create<AppState>((set, get) => ({
   sessions: [],
   activeId: null,
   cwd: null,
+  rootApproved: false,
   fold: emptyFold(),
   running: false,
   resumable: false,
@@ -364,7 +375,7 @@ export const useApp = create<AppState>((set, get) => ({
       set({ notice: 'Stop the current run before starting a new session.' })
       return
     }
-    if (!get().cwd) {
+    if (!get().cwd || !get().rootApproved) {
       await get().chooseFolder()
       return
     }
@@ -374,6 +385,7 @@ export const useApp = create<AppState>((set, get) => ({
       resetIds()
       set({
         activeId: meta.id,
+        rootApproved: true,
         fold: emptyFold(),
         running: false,
         resumable: false,
@@ -399,6 +411,7 @@ export const useApp = create<AppState>((set, get) => ({
       set({
         cwd: picked,
         activeId: meta.id,
+        rootApproved: true,
         fold: emptyFold(),
         running: false,
         resumable: false,
@@ -414,6 +427,25 @@ export const useApp = create<AppState>((set, get) => ({
     }
   },
 
+  async approveRoot() {
+    const id = get().activeId
+    if (!id) return
+
+    try {
+      const result = await window.api.workspace.approve(id)
+      if (get().activeId !== id) return
+      if (!result.approved) {
+        set({ notice: 'Choose this session’s own folder to approve it.' })
+        return
+      }
+
+      set({ rootApproved: true, notice: null })
+      await get().refreshMemory(id)
+    } catch (error) {
+      set({ notice: error instanceof Error ? error.message : String(error) })
+    }
+  },
+
   async openSession(id) {
     if (get().running) return
 
@@ -423,6 +455,7 @@ export const useApp = create<AppState>((set, get) => ({
     set({
       activeId: id,
       cwd: record.meta.cwd,
+      rootApproved: record.rootApproved,
       fold: foldMessages(record.messages, record.compactions),
       running: record.running,
       resumable: record.resumable,
@@ -442,7 +475,7 @@ export const useApp = create<AppState>((set, get) => ({
 
     const next = sessions[0]
     if (next) await get().openSession(next.id)
-    else set({ activeId: null, fold: emptyFold(), cwd: null, resumable: false, retry: null, memory: null })
+    else set({ activeId: null, fold: emptyFold(), cwd: null, rootApproved: false, resumable: false, retry: null, memory: null })
   },
 
   async send(text) {
@@ -451,6 +484,11 @@ export const useApp = create<AppState>((set, get) => ({
 
     const sessionId = await ensureSession(get, set)
     if (!sessionId) return
+
+    if (!get().rootApproved) {
+      set({ notice: 'Approve this session’s folder before running the agent.' })
+      return
+    }
 
     // Main re-reads before the run; this is the friendly gate that keeps the
     // prompt out of the transcript when the instructions have not been trusted.
@@ -509,6 +547,10 @@ export const useApp = create<AppState>((set, get) => ({
   async compact() {
     const id = get().activeId
     if (!id || get().running || get().compacting) return
+    if (!get().rootApproved) {
+      set({ notice: 'Approve this session’s folder before compacting.' })
+      return
+    }
 
     set({ compacting: true })
     try {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { TrustEntry, TrustState } from './trust-types.ts'
+import { readRegularFile } from './tools/fs-safe.ts'
 
 /**
  * Per-directory trust for project instructions.
@@ -19,6 +20,8 @@ export interface TrustFile {
 
 /** Keep the file small; older directories are the least likely to be used. */
 export const MAX_TRUSTED_DIRECTORIES = 200
+/** A corrupt or oversized trust file loses trust rather than growing memory. */
+const MAX_TRUST_BYTES = 2 * 1024 * 1024
 
 function emptyFile(): TrustFile {
   return { version: 1, directories: {} }
@@ -48,7 +51,12 @@ export class TrustStore {
    */
   async read(): Promise<TrustFile> {
     try {
-      const parsed: unknown = JSON.parse(await fs.readFile(this.file, 'utf8'))
+      const read = await readRegularFile(this.file, 'trust.json', {
+        maxBytes: MAX_TRUST_BYTES,
+        rejectSymlink: true,
+      })
+      if (!read.ok) return emptyFile()
+      const parsed: unknown = JSON.parse(read.content)
       if (!isRecord(parsed) || !isRecord(parsed['directories'])) return emptyFile()
 
       const directories: Record<string, TrustEntry> = {}

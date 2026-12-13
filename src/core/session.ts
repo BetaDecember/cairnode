@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import type { CompactionRecord, SessionMeta } from './types.ts'
 import type { ChatMessage } from './provider/types.ts'
 import { summaryMessage } from './agent/compact.ts'
+import { openRegularFile } from './tools/fs-safe.ts'
 
 /**
  * Append-only JSONL session storage.
@@ -313,10 +314,12 @@ export class SessionStore {
     let raw: string
     let handle: Awaited<ReturnType<typeof fs.open>>
     try {
-      handle = await fs.open(
-        file,
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-      )
+      // openRegularFile resolves the path again and pins the inode, so a leaf
+      // or parent swapped after the id check is refused instead of read.
+      handle = await openRegularFile(file, 'session file', {
+        root: this.root,
+        rejectSymlink: true,
+      })
     } catch {
       return null
     }

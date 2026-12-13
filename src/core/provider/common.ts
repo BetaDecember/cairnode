@@ -68,3 +68,86 @@ export function normalizeArguments(input: unknown): unknown {
     return {}
   }
 }
+
+/** Narrow an unknown JSON value to an object without trusting its shape. */
+export function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
+/** Narrow an unknown JSON value to an array of objects. */
+export function asRecordArray(value: unknown): Array<Record<string, unknown>> {
+  return Array.isArray(value)
+    ? value.filter(
+        (entry): entry is Record<string, unknown> =>
+          typeof entry === 'object' && entry !== null && !Array.isArray(entry),
+      )
+    : []
+}
+
+/** A model list is small; a hostile endpoint should not be able to grow memory. */
+export const MAX_MODELS_RESPONSE_BYTES = 4 * 1024 * 1024
+/** Bound an error body so a server cannot stream a huge failure page into the UI. */
+export const MAX_ERROR_BODY_BYTES = 8 * 1024
+
+/**
+ * Read a response body with a hard byte cap. `response.text()` and `json()`
+ * buffer whatever the server sends, so a local server or proxy could exhaust
+ * memory before a parse fails. Read the stream instead.
+ */
+export async function readTextBounded(
+  response: Response,
+  maxBytes = MAX_MODELS_RESPONSE_BYTES,
+): Promise<string> {
+  if (!response.body) {
+    const text = await response.text()
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new ProviderError('unknown', `Provider response exceeded ${Math.round(maxBytes / 1024)}KB.`)
+    }
+    return text
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let total = 0
+  let text = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > maxBytes) {
+        throw new ProviderError(
+          'unknown',
+          `Provider response exceeded ${Math.round(maxBytes / 1024)}KB.`,
+        )
+      }
+      text += decoder.decode(value, { stream: true })
+    }
+    text += decoder.decode()
+    return text
+  } catch (error) {
+    // Stop the transfer instead of leaving a hostile body streaming after the
+    // caller has already seen the size error.
+    await reader.cancel().catch(() => {})
+    throw error
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+export async function readJsonBounded(
+  response: Response,
+  maxBytes = MAX_MODELS_RESPONSE_BYTES,
+): Promise<unknown> {
+  const text = await readTextBounded(response, maxBytes)
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    throw new ProviderError('unknown', 'The provider returned malformed JSON.')
+  }
+}
+
+/** A header response should not hang forever when a server accepts a socket. */
+export const LIST_TIMEOUT_MS = 15_000

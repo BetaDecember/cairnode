@@ -44,6 +44,8 @@ export interface SessionLoad {
   resumable: boolean
   /** A run for this session is still alive in main (e.g. the window reloaded). */
   running: boolean
+  /** The folder was picked (or re-approved) in this process. */
+  rootApproved: boolean
   memory: ProjectMemoryStatus
 }
 
@@ -116,6 +118,8 @@ export interface CairnodeApi {
   }
   workspace: {
     pick(): Promise<string | null>
+    /** Re-approve a restored session's own folder through the native picker. */
+    approve(sessionId: string): Promise<{ approved: boolean }>
     /** Project-relative paths for @-mentions; paths only, never contents. */
     files(sessionId: string): Promise<string[]>
   }

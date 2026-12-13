@@ -9,7 +9,7 @@ export interface PermissionRequest {
   risk: RiskLevel
 }
 
-export type PermissionDecision = 'allow_once' | 'allow_session' | 'deny'
+export type PermissionDecision = 'allow_once' | 'allow_run' | 'deny'
 
 export type PermissionFn = (request: PermissionRequest) => Promise<PermissionDecision>
 
@@ -21,7 +21,7 @@ export type PermissionFn = (request: PermissionRequest) => Promise<PermissionDec
  * and every process is killed with its group.
  */
 export class PermissionBroker {
-  private readonly sessionAllows = new Set<string>()
+  private readonly runAllows = new Set<string>()
   private readonly mode: PermissionMode
   private readonly ask: PermissionFn
 
@@ -50,7 +50,7 @@ export class PermissionBroker {
     if (this.isAutoAllowed(request)) return true
 
     const decision = await this.ask(request)
-    if (decision === 'allow_session') this.sessionAllows.add(request.tool)
+    if (decision === 'allow_run') this.runAllows.add(request.tool)
     return decision !== 'deny'
   }
 
@@ -69,6 +69,6 @@ export class PermissionBroker {
     }
 
     if (request.risk === 'low') return true
-    return this.sessionAllows.has(request.tool)
+    return this.runAllows.has(request.tool)
   }
 }

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ErrorClass } from '@core/types'
 import type { ProviderId } from '@core/settings'
+import { escapeBidiControls } from '@core/display'
 import { cn } from '../lib/cn'
 import { providerLabel } from '../lib/providers'
 import { useApp } from '../state/store'
@@ -355,8 +356,8 @@ export function Composer() {
                     )}
                   >
                     <span className="truncate font-mono text-[11px]">
-                      <span className="text-ink-faint">{file.slice(0, cut)}</span>
-                      <span className="text-ink">{file.slice(cut)}</span>
+                      <span className="text-ink-faint">{escapeBidiControls(file.slice(0, cut))}</span>
+                      <span className="text-ink">{escapeBidiControls(file.slice(cut))}</span>
                     </span>
                   </button>
                 )
@@ -374,7 +375,7 @@ export function Composer() {
                   key={path}
                   className="flex items-center gap-1 rounded-control border border-line bg-canvas px-1.5 py-[1px] font-mono text-[10.5px] text-ink-muted"
                 >
-                  @{path}
+                  @{escapeBidiControls(path)}
                   <button
                     type="button"
                     aria-label={`Remove ${path}`}

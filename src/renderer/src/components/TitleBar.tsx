@@ -1,6 +1,7 @@
 import { useApp } from '../state/store'
 import { cn } from '../lib/cn'
 import { shortPath } from '../lib/path'
+import { escapeBidiControls } from '@core/display'
 import { Gear, Layers, Moon, Plus, Sun } from './icons'
 
 interface Props {
@@ -27,11 +28,11 @@ export function TitleBar({
       <div />
       <div className="flex min-w-0 flex-col items-center leading-tight">
         <span className="max-w-[46vw] truncate text-[12px] font-medium text-ink-muted">
-          {title}
+          {escapeBidiControls(title)}
         </span>
         {cwd && (
           <span className="max-w-[46vw] truncate font-mono text-[10px] text-ink-faint">
-            {shortPath(cwd)}
+            {escapeBidiControls(shortPath(cwd))}
           </span>
         )}
       </div>

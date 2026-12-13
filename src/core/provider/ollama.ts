@@ -1,9 +1,15 @@
 import type { ChatRequest, ModelRef, Provider, ProviderEvent } from './types.ts'
 import {
+  LIST_TIMEOUT_MS,
+  MAX_ERROR_BODY_BYTES,
   ProviderError,
+  asRecord,
+  asRecordArray,
   classifyStatus,
   normalizeArguments,
   parseRetryAfter,
+  readJsonBounded,
+  readTextBounded,
 } from './common.ts'
 
 /**
@@ -34,12 +40,10 @@ interface RawChunk {
   error?: string
 }
 
-interface RawTagsResponse {
-  models?: Array<{ name?: string; model?: string; details?: { parameter_size?: string } }>
-}
-
 /** A single JSONL line should never approach this; bounded to avoid growth. */
 const MAX_STREAM_LINE_CHARS = 1_000_000
+/** A model turn cannot need more than a handful of calls. */
+const MAX_TOOL_CALLS = 64
 
 export class OllamaProvider implements Provider {
   readonly id = 'ollama'
@@ -52,14 +56,24 @@ export class OllamaProvider implements Provider {
   }
 
   async listModels(): Promise<ModelRef[]> {
-    const response = await this.request('/api/tags')
-    const data = (await response.json()) as RawTagsResponse
-    return (data.models ?? []).map((model) => ({
-      id: model.name ?? model.model ?? 'unknown',
-      label: model.name ?? model.model ?? 'unknown',
-      // Filled in by probeModel; the list endpoint does not report it.
-      contextWindow: 8192,
-    }))
+    const response = await this.request('/api/tags', {
+      signal: AbortSignal.timeout(LIST_TIMEOUT_MS),
+    })
+    const data = asRecord(await readJsonBounded(response))
+    return asRecordArray(data['models']).map((model) => {
+      const id =
+        typeof model['name'] === 'string'
+          ? model['name']
+          : typeof model['model'] === 'string'
+            ? model['model']
+            : 'unknown'
+      return {
+        id,
+        label: id,
+        // Filled in by probeModel; the list endpoint does not report it.
+        contextWindow: 8192,
+      }
+    })
   }
 
   /** Context window and capabilities for one model. */
@@ -67,21 +81,29 @@ export class OllamaProvider implements Provider {
     const response = await this.request('/api/show', {
       method: 'POST',
       body: JSON.stringify({ model }),
+      signal: AbortSignal.timeout(LIST_TIMEOUT_MS),
     })
-    const data = (await response.json()) as {
-      model_info?: Record<string, unknown>
-      capabilities?: string[]
-    }
+    const data = asRecord(await readJsonBounded(response))
 
     let contextWindow = 8192
-    for (const [key, value] of Object.entries(data.model_info ?? {})) {
-      if (key.endsWith('.context_length') && typeof value === 'number') {
+    for (const [key, value] of Object.entries(asRecord(data['model_info']))) {
+      if (
+        key.endsWith('.context_length') &&
+        typeof value === 'number' &&
+        Number.isFinite(value) &&
+        value > 0 &&
+        value <= 10_000_000
+      ) {
         contextWindow = value
         break
       }
     }
 
-    const capabilities = new Set(data.capabilities ?? [])
+    const capabilities = new Set(
+      Array.isArray(data['capabilities'])
+        ? data['capabilities'].filter((entry): entry is string => typeof entry === 'string')
+        : [],
+    )
     return {
       contextWindow,
       tools: capabilities.has('tools'),
@@ -134,6 +156,7 @@ export class OllamaProvider implements Provider {
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
+    let toolCallCount = 0
 
     const handleLine = (line: string): { done: boolean; events: ProviderEvent[] } => {
       const events: ProviderEvent[] = []
@@ -168,6 +191,10 @@ export class OllamaProvider implements Provider {
       const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : []
       for (const call of toolCalls) {
         if (typeof call !== 'object' || call === null) continue
+        toolCallCount++
+        if (toolCallCount > MAX_TOOL_CALLS) {
+          throw new ProviderError('unknown', 'The stream declared too many tool calls.')
+        }
         events.push({
           type: 'tool_call',
           id: call.id ?? crypto.randomUUID(),
@@ -252,7 +279,7 @@ export class OllamaProvider implements Provider {
     }
 
     if (!response.ok) {
-      const text = await response.text().catch(() => '')
+      const text = await readTextBounded(response, MAX_ERROR_BODY_BYTES).catch(() => '')
       throw new ProviderError(
         classifyStatus(response.status),
         `HTTP ${response.status}: ${text.slice(0, 400)}`,

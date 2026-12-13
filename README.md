@@ -89,13 +89,13 @@ The seven tools work in the session's project folder. `Read`, `Write`, and `Edit
 a path inside that folder, and an out-of-scope `Write` or `Edit` is refused before a
 permission card appears. `Grep` and `Glob` only search that folder. Paths are resolved
 to their real target and must stay inside the project; a symlink that points outside is
-refused.
+refused, and `Grep` and `Glob` skip any path reached through a symlink.
 
 `Bash` is different. An approved command is a real shell running as you: it can read or
 write anything your user can, including paths outside the project, and it can reach the
-network. The permission card shows the command and marks any part beyond 8,000
-characters as not shown. **Allow all Bash for this session** removes the prompt for
-every later command in that session, so read the command before choosing it.
+network. The permission card shows the whole command; a command longer than 64,000
+characters is refused before it runs. **Allow all Bash for this run** removes the prompt
+for every later command in that run, so read the command before choosing it.
 
 ## Sessions and crashes
 
@@ -103,6 +103,11 @@ Sessions are append-only JSONL under `~/Library/Application Support/Cairnode/ses
 the app stops mid-turn, the session still loads: a tool call whose result never arrived is
 dropped so the conversation stays valid, and the composer shows that the last turn did not
 finish. Nothing runs automatically. The next message continues from the stored history.
+
+Loading a session is not approval of its folder. After a restart, a restored session shows
+**Approve folder**; choose the same folder with the native picker before the agent can run
+tools or read project instructions. A session file edited outside the app cannot grant
+itself access to a new root.
 
 ## Project instructions
 

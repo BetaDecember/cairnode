@@ -1,10 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import type { ChatMessage, ChatRequest, ModelRef, Provider, ProviderEvent } from './types.ts'
 import {
+  LIST_TIMEOUT_MS,
+  MAX_ERROR_BODY_BYTES,
   ProviderError,
+  asRecord,
+  asRecordArray,
   classifyStatus,
   normalizeArguments,
   parseRetryAfter,
+  readJsonBounded,
+  readTextBounded,
 } from './common.ts'
 
 /**
@@ -45,9 +51,14 @@ interface RawChunk {
   error?: { message?: string } | string
 }
 
-interface RawModels {
-  data?: Array<{ id?: string }>
-}
+/** A single SSE line should never approach this; bounded to avoid growth. */
+const MAX_STREAM_LINE_CHARS = 1_000_000
+/** Tool arguments arrive in fragments; cap the assembled JSON string. */
+const MAX_TOOL_ARGUMENT_CHARS = 8_000_000
+/** A tool name is a short identifier, not a stream. */
+const MAX_TOOL_NAME_CHARS = 200
+/** One turn cannot need more than a handful of calls; bound map growth. */
+const MAX_TOOL_CALLS = 64
 
 export interface OpenAIOptions {
   baseUrl: string
@@ -69,10 +80,13 @@ export class OpenAIProvider implements Provider {
   }
 
   async listModels(): Promise<ModelRef[]> {
-    const response = await this.request('/models', { method: 'GET' })
-    const data = (await response.json()) as RawModels
-    return (data.data ?? [])
-      .map((model) => model.id)
+    const response = await this.request('/models', {
+      method: 'GET',
+      signal: AbortSignal.timeout(LIST_TIMEOUT_MS),
+    })
+    const data = asRecord(await readJsonBounded(response))
+    return asRecordArray(data['data'])
+      .map((model) => model['id'])
       .filter((id): id is string => typeof id === 'string' && id.length > 0)
       .map((id) => ({
         id,
@@ -179,10 +193,23 @@ export class OpenAIProvider implements Provider {
 
       for (const part of delta.tool_calls ?? []) {
         const index = part.index ?? 0
+        if (!calls.has(index) && calls.size >= MAX_TOOL_CALLS) {
+          throw new ProviderError('unknown', 'The stream declared too many tool calls.')
+        }
         const entry = calls.get(index) ?? { name: '', arguments: '' }
         if (part.id) entry.id = part.id
-        if (part.function?.name) entry.name += part.function.name
-        if (part.function?.arguments) entry.arguments += part.function.arguments
+        if (part.function?.name) {
+          entry.name += part.function.name
+          if (entry.name.length > MAX_TOOL_NAME_CHARS) {
+            throw new ProviderError('unknown', 'Tool name exceeded the size limit.')
+          }
+        }
+        if (part.function?.arguments) {
+          entry.arguments += part.function.arguments
+          if (entry.arguments.length > MAX_TOOL_ARGUMENT_CHARS) {
+            throw new ProviderError('unknown', 'Tool arguments exceeded the size limit.')
+          }
+        }
         calls.set(index, entry)
       }
 
@@ -202,6 +229,9 @@ export class OpenAIProvider implements Provider {
           buffer = buffer.slice(newline + 1)
           newline = buffer.indexOf('\n')
 
+          if (line.length > MAX_STREAM_LINE_CHARS) {
+            throw new ProviderError('unknown', 'Stream chunk exceeded the size limit.')
+          }
           const result = handleLine(line)
           if (result.done) {
             finished = true
@@ -210,12 +240,23 @@ export class OpenAIProvider implements Provider {
           }
           for (const event of result.events) yield event
         }
+
+        if (!finished && buffer.length > MAX_STREAM_LINE_CHARS) {
+          throw new ProviderError('unknown', 'Stream chunk exceeded the size limit.')
+        }
       }
 
-      // Some servers close without a trailing newline.
-      if (buffer.trim()) {
-        const result = handleLine(buffer)
-        for (const event of result.events) yield event
+      // Some servers close without a trailing newline, and a multi-byte
+      // character can be split across the last chunk.
+      if (!finished) {
+        buffer += decoder.decode()
+        if (buffer.trim()) {
+          if (buffer.length > MAX_STREAM_LINE_CHARS) {
+            throw new ProviderError('unknown', 'Stream chunk exceeded the size limit.')
+          }
+          const result = handleLine(buffer)
+          for (const event of result.events) yield event
+        }
       }
     } finally {
       reader.releaseLock()
@@ -263,7 +304,7 @@ export class OpenAIProvider implements Provider {
     }
 
     if (!response.ok) {
-      const text = await response.text().catch(() => '')
+      const text = await readTextBounded(response, MAX_ERROR_BODY_BYTES).catch(() => '')
       // 400 is ambiguous across compatible servers: it can mean a bad tool
       // schema, a bad model name, or an unsupported option. Show the raw body.
       throw new ProviderError(

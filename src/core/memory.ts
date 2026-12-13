@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { ProjectMemoryFile, ProjectMemoryWarning } from './memory-types.ts'
+import { openRegularFile } from './tools/fs-safe.ts'
 
 /**
  * Project memory is the pair of instruction files an agent usually reads from
@@ -61,7 +62,10 @@ async function readOne(root: string, name: string, budget: number): Promise<OneF
 
   let handle: fs.FileHandle | undefined
   try {
-    handle = await fs.open(file, 'r')
+    // Re-check the root and the inode at open time. The lstat above keeps the
+    // "skip a symlinked instruction file" policy, but a swap between the two
+    // calls is caught here rather than silently reading the new target.
+    handle = await openRegularFile(file, name, { root, rejectSymlink: true })
     // Read one extra byte so truncation is detectable without trusting stat.
     const buffer = Buffer.allocUnsafe(cap + 1)
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)

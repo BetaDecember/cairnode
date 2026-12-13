@@ -68,7 +68,9 @@ export function microcompact(
 
 /** Mark a message as a compaction summary so the model's history stays legible. */
 export function summaryMessage(summary: string): ChatMessage {
-  return { role: 'user', content: `${SUMMARY_PREFIX}\n\n${summary}`, synthetic: 'summary' }
+  // An assistant turn, not a user turn: the summary is model-generated and
+  // must not inherit the authority of text the user actually wrote.
+  return { role: 'assistant', content: `${SUMMARY_PREFIX}\n\n${summary}`, synthetic: 'summary' }
 }
 
 /** The instruction the agent must keep working on: the last real user message. */

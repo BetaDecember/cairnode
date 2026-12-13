@@ -1,7 +1,8 @@
 import { constants } from 'node:fs'
 import fs from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
-import { resolveRealWithin } from './paths.ts'
+import { basename, dirname, join } from 'node:path'
+import { isWithin, resolveRealWithin } from './paths.ts'
 import type { ToolContext } from './types.ts'
 
 const MAX_READ_BYTES = 1_000_000
@@ -52,27 +53,93 @@ export async function readPathError(
 
 export type BoundedRead = { ok: true; content: string } | { ok: false; error: string }
 
+interface OpenOptions {
+  /** Re-check containment at open time, after a possible directory swap. */
+  root?: string
+  /** Memory wants to skip a symlinked instruction file, not resolve it. */
+  rejectSymlink?: boolean
+}
+
 /**
- * Read a regular file through a descriptor. O_NOFOLLOW refuses a last-moment
- * symlink swap and O_NONBLOCK keeps a FIFO from blocking the open; the size
- * check plus the read loop bound memory even if the file grows mid-read.
+ * Open a regular file through a descriptor and pin its identity.
+ *
+ * The real path is resolved again here, after the caller's fast containment
+ * check. If a parent directory was swapped for a symlink in between, the new
+ * real path escapes the root and is refused. If the swap happens after this
+ * resolve, the stat/open identity check catches a different inode. O_NOFOLLOW
+ * refuses a leaf swapped for a symlink, and O_NONBLOCK keeps a FIFO from
+ * blocking the open. Callers own the returned handle.
  */
-export async function readRegularFile(
+export async function openRegularFile(
   path: string,
   label: string,
-  maxBytes = MAX_READ_BYTES,
-): Promise<BoundedRead> {
+  options: OpenOptions = {},
+): Promise<FileHandle> {
+  if (options.rejectSymlink) {
+    const link = await fs.lstat(path)
+    if (link.isSymbolicLink()) {
+      throw new Error(`Refusing to follow a symbolic link: ${label}`)
+    }
+  }
+
+  const real = await fs.realpath(path)
+  if (options.root) {
+    const root = await fs.realpath(options.root)
+    if (!isWithin(root, real)) {
+      throw new Error(`Path is outside the project: ${label}`)
+    }
+  }
+
+  // Capture identity immediately before the open. A parent swap after this
+  // point makes the same path string resolve somewhere else.
+  const before = await fs.stat(real)
+  if (!before.isFile()) throw new Error(`${label} is not a regular file.`)
+
   let handle: FileHandle
   try {
     handle = await fs.open(
-      path,
+      real,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     )
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ELOOP') {
-      return { ok: false, error: `Refusing to follow a symbolic link: ${label}` }
+      throw new Error(`Refusing to follow a symbolic link: ${label}`)
     }
     throw error
+  }
+
+  try {
+    const after = await handle.stat()
+    if (!after.isFile()) throw new Error(`${label} is not a regular file.`)
+    if (after.dev !== before.dev || after.ino !== before.ino) {
+      throw new Error(`Path changed while opening: ${label}`)
+    }
+    return handle
+  } catch (error) {
+    await handle.close().catch(() => {})
+    throw error
+  }
+}
+
+/**
+ * Read a regular file through a descriptor with a bound on size and memory.
+ * The read loop bounds a file that grows after the initial stat.
+ */
+export async function readRegularFile(
+  path: string,
+  label: string,
+  options: { maxBytes?: number; root?: string; rejectSymlink?: boolean } = {},
+): Promise<BoundedRead> {
+  const maxBytes = options.maxBytes ?? MAX_READ_BYTES
+
+  let handle: FileHandle
+  try {
+    handle = await openRegularFile(path, label, {
+      root: options.root,
+      rejectSymlink: options.rejectSymlink,
+    })
+  } catch (error) {
+    return { ok: false, error: messageOf(error) }
   }
 
   try {
@@ -100,20 +167,59 @@ export async function readRegularFile(
   }
 }
 
+/**
+ * Write through a descriptor without following a leaf symlink or a swapped
+ * parent directory. The parent is resolved again here and re-checked against
+ * the root; the parent inode must also be unchanged across the open.
+ *
+ * A newly created file is opened with O_EXCL after the first lstat, so a file
+ * that appears in the meantime is not silently truncated.
+ */
 export async function writeFileNoFollow(
   path: string,
   content: string,
   label: string,
+  root?: string,
 ): Promise<void> {
+  const parentPath = dirname(path)
+  const parentReal = await fs.realpath(parentPath)
+  const target = join(parentReal, basename(path))
+
+  if (root) {
+    const rootReal = await fs.realpath(root)
+    if (!isWithin(rootReal, target)) {
+      throw new Error(`Path is outside the project: ${label}`)
+    }
+  }
+
+  const parentBefore = await fs.lstat(parentReal)
+  if (!parentBefore.isDirectory()) {
+    throw new Error(`Parent is not a directory: ${label}`)
+  }
+
+  let before
+  try {
+    before = await fs.lstat(target)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+
+  if (before?.isSymbolicLink()) {
+    throw new Error(`Refusing to write through a symbolic link: ${label}`)
+  }
+  if (before && !before.isFile()) {
+    throw new Error(`Refusing to write to a non-regular file: ${label}`)
+  }
+
   let handle: FileHandle
   try {
     handle = await fs.open(
-      path,
+      target,
       constants.O_WRONLY |
         constants.O_CREAT |
-        constants.O_TRUNC |
         constants.O_NOFOLLOW |
-        constants.O_NONBLOCK,
+        constants.O_NONBLOCK |
+        (before ? 0 : constants.O_EXCL),
       0o666,
     )
   } catch (error) {
@@ -124,15 +230,34 @@ export async function writeFileNoFollow(
     if (code === 'ENXIO') {
       throw new Error(`Refusing to write to a FIFO: ${label}`)
     }
+    if (code === 'EEXIST') {
+      // The file appeared after the lstat. Fail instead of overwriting an
+      // inode that was never checked.
+      throw new Error(`Path changed while opening: ${label}`)
+    }
     throw error
   }
+
   try {
-    // O_NONBLOCK keeps a FIFO from blocking the open; the descriptor check is
-    // what refuses a FIFO with a reader or an in-project device node.
-    const stat = await handle.stat()
-    if (!stat.isFile()) {
+    const after = await handle.stat()
+    if (!after.isFile()) {
       throw new Error(`Refusing to write to a non-regular file: ${label}`)
     }
+    if (before && (after.dev !== before.dev || after.ino !== before.ino)) {
+      throw new Error(`Path changed while opening: ${label}`)
+    }
+
+    const parentAfter = await fs.lstat(parentReal)
+    if (
+      parentAfter.isSymbolicLink() ||
+      !parentAfter.isDirectory() ||
+      parentAfter.dev !== parentBefore.dev ||
+      parentAfter.ino !== parentBefore.ino
+    ) {
+      throw new Error(`Parent directory changed while opening: ${label}`)
+    }
+
+    await handle.truncate(0)
     await handle.writeFile(content, 'utf8')
   } finally {
     await handle.close()

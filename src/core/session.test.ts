@@ -354,6 +354,7 @@ describe('SessionStore', () => {
     assert.equal(record.compactions[0]?.index, 2)
     assert.equal(record.history.length, 3)
     assert.equal(record.history[0]?.synthetic, 'summary')
+    assert.equal(record.history[0]?.role, 'assistant')
     assert.match(record.history[0]?.content ?? '', /Added multiply and ran the tests\./)
     assert.equal(record.history[1]?.content, 'Add multiply to math.js')
     assert.equal(record.history[2]?.content, 'Now add divide')

@@ -230,4 +230,45 @@ describe('OllamaProvider', () => {
       { type: 'done', reason: 'stop' },
     ])
   })
+
+  it('treats a malformed model list as empty', async () => {
+    const transport = fakeFetch([
+      new Response(JSON.stringify({ models: null }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    ])
+    const provider = new OllamaProvider('http://127.0.0.1:11434', transport)
+
+    assert.deepEqual(await provider.listModels(), [])
+  })
+
+  it('falls back to defaults when model details have the wrong shape', async () => {
+    const transport = fakeFetch([
+      new Response(JSON.stringify({ model_info: null, capabilities: null }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    ])
+    const provider = new OllamaProvider('http://127.0.0.1:11434', transport)
+
+    assert.deepEqual(await provider.inspect('llama3'), {
+      contextWindow: 8192,
+      tools: false,
+      thinking: false,
+    })
+  })
+
+  it('bounds the number of tool calls in one response', async () => {
+    const calls = Array.from({ length: 65 }, (_, index) => ({
+      id: `call_${index}`,
+      function: { name: 'Read', arguments: {} },
+    }))
+    const transport = fakeFetch([
+      streamResponse(jsonl(JSON.stringify({ message: { tool_calls: calls } }))),
+    ])
+    const provider = new OllamaProvider('http://127.0.0.1:11434', transport)
+
+    await assert.rejects(() => collect(provider, base), /too many tool calls/)
+  })
 })

@@ -247,6 +247,36 @@ describe('Glob and Grep containment', () => {
     }
   })
 
+  it('does not list files through an in-project directory symlink', async () => {
+    const { base, project } = await workspace()
+    try {
+      await fs.writeFile(path.join(project, 'real.txt'), 'inside\n')
+      await fs.symlink(project, path.join(project, 'alias'))
+
+      const result = await glob.execute({ pattern: '**/*.txt' }, { cwd: project })
+      assert.equal(result.ok, true)
+      assert.match(result.content, /real\.txt/)
+      assert.doesNotMatch(result.content, /alias\/real\.txt/)
+    } finally {
+      await cleanup(base)
+    }
+  })
+
+  it('does not search through an in-project directory symlink', async () => {
+    const { base, project } = await workspace()
+    try {
+      await fs.writeFile(path.join(project, 'real.txt'), 'UNIQUE-MARKER\n')
+      await fs.symlink(project, path.join(project, 'alias'))
+
+      const result = await grep.execute({ pattern: 'UNIQUE-MARKER' }, { cwd: project })
+      assert.equal(result.ok, true)
+      assert.match(result.content, /real\.txt:1:/)
+      assert.doesNotMatch(result.content, /alias\/real\.txt/)
+    } finally {
+      await cleanup(base)
+    }
+  })
+
   it('rejects parent globs and never searches through an outside symlink', async () => {
     const { base, project, outside } = await workspace()
     try {
@@ -272,14 +302,32 @@ describe('Glob and Grep containment', () => {
 })
 
 describe('Bash permission detail', () => {
-  it('keeps a short command exact and marks a truncated one', () => {
+  it('shows a short command exactly', () => {
     const bash = tool('Bash')
     assert.equal(bash.permissionDetail?.({ command: 'echo ok' }), 'echo ok')
+  })
 
-    const long = 'a'.repeat(8_001)
+  it('shows the whole long command instead of truncating the card', () => {
+    const bash = tool('Bash')
+    const long = `echo ${'a'.repeat(20_000)}`
     const detail = bash.permissionDetail?.({ command: long }) ?? ''
-    assert.match(detail, /1 more characters not shown/)
-    assert.ok(detail.length > 8_000)
+    assert.equal(detail, long)
+    assert.doesNotMatch(detail, /not shown/)
+  })
+
+  it('refuses a command above the execution cap before spawning', async () => {
+    const { base, project } = await workspace()
+    try {
+      const bash = tool('Bash')
+      const result = await bash.execute(
+        { command: 'a'.repeat(64_001) },
+        { cwd: project },
+      )
+      assert.equal(result.ok, false)
+      assert.match(result.content, /limit is 64000/)
+    } finally {
+      await cleanup(base)
+    }
   })
 
   it('escapes bidi controls in the summary and detail', () => {
@@ -290,15 +338,50 @@ describe('Bash permission detail', () => {
     assert.equal(bash.permissionDetail?.({ command }), 'cp \\u202Esecret.txt public.txt')
     assert.doesNotMatch(bash.permissionDetail?.({ command }) ?? '', /[\u202A-\u202E\u2066-\u2069]/u)
   })
+})
 
-  it('marks the tail by raw length after escaping the shown prefix', () => {
-    const bash = tool('Bash')
-    const command = `${'\u202E'.repeat(8_000)}x`
-    const detail = bash.permissionDetail?.({ command }) ?? ''
+describe('Write and Edit approval previews', () => {
+  it('shows the content to be written, not only the path', () => {
+    const write = tool('Write')
+    const detail = write.permissionDetail?.({
+      path: 'src/a.ts',
+      content: 'export const answer = 42\n',
+    })
+    assert.match(detail ?? '', /src\/a\.ts/)
+    assert.match(detail ?? '', /export const answer = 42/)
+  })
 
-    assert.match(detail, /\\u202E/)
-    assert.match(detail, /1 more characters not shown/)
-    assert.doesNotMatch(detail.slice(0, -40), /[\u202A-\u202E\u2066-\u2069]/u)
+  it('shows both sides of an edit', () => {
+    const edit = tool('Edit')
+    const detail = edit.permissionDetail?.({
+      path: 'src/a.ts',
+      old_string: 'const answer = 41',
+      new_string: 'const answer = 42',
+    })
+    assert.match(detail ?? '', /--- remove ---/)
+    assert.match(detail ?? '', /const answer = 41/)
+    assert.match(detail ?? '', /--- add ---/)
+    assert.match(detail ?? '', /const answer = 42/)
+  })
+
+  it('marks content beyond the preview limit and rejects over-size writes', async () => {
+    const { base, project } = await workspace()
+    try {
+      const write = tool('Write')
+      const detail = write.permissionDetail?.({
+        path: 'big.txt',
+        content: 'x'.repeat(13_000),
+      })
+      assert.match(detail ?? '', /1000 more characters not shown/)
+
+      const invalid = await write.validate?.(
+        { path: 'big.txt', content: 'x'.repeat(1_000_001) },
+        { cwd: project },
+      )
+      assert.match(String(invalid), /limit is 1000000/)
+    } finally {
+      await cleanup(base)
+    }
   })
 })
 

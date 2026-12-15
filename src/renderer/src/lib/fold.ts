@@ -280,8 +280,32 @@ export function reduce(fold: Fold, event: AgentEvent): Fold {
     }
 
     case 'done':
-      return seal(fold)
+      // A finished run cannot still be waiting on a prompt. Main resolves a
+      // pending request with deny when the run is aborted, but that decision
+      // never reaches the renderer, so close any stale card here.
+      return seal(resolvePendingPermissions(fold))
   }
+}
+
+/**
+ * Mark every unanswered permission card as denied. Safe to call on a fold that
+ * has none: the items are returned unchanged.
+ */
+export function resolvePendingPermissions(fold: Fold): Fold {
+  let changed = false
+  const items = fold.items.map((item): TranscriptItem => {
+    if (item.kind !== 'assistant') return item
+    let itemChanged = false
+    const blocks = item.blocks.map((block): Block => {
+      if (block.type !== 'permission' || block.resolved) return block
+      itemChanged = true
+      return { ...block, resolved: 'denied' }
+    })
+    if (!itemChanged) return item
+    changed = true
+    return { ...item, blocks }
+  })
+  return changed ? { ...fold, items } : fold
 }
 
 /** Mark a permission card as answered so its buttons stop being live. */
